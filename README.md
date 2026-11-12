@@ -1,2 +1,2 @@
 # ResumeKiller
-a project for help resume 
+a project for help resume generate
