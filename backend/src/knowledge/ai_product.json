@@ -1,0 +1,32 @@
+{
+  "category": "ai_product",
+  "name": "AI 算法与大模型应用产品 (AIGC / Agent / LLM 赋能方向)",
+  "keywords": ["ai", "大模型", "llm", "agent", "rag", "产品经理", "prompt", "aigc", "知识库", "算法", "langchain", "function calling", "微调", "eval"],
+  "power_verbs": [
+    "操盘", "闭环", "构建", "落地", "迭代", "打通", "驱动", "定义", "建立", "攻关"
+  ],
+  "forbidden_verbs": [
+    "负责", "参与", "协助", "体验", "了解"
+  ],
+  "metric_templates": [
+    "通过构建多路召回 + 重排(Rerank)混合检索管道，将领域知识库问答准确率(Accuracy)从 {before}% 提升至 {after}%",
+    "建立端到端 Badcase 闭环评测与 Prompt 护栏机制，将大模型专业问答幻觉率(Hallucination Rate)严格压降至 {rate}% 以下",
+    "设计 Multi-Agent 协作工作流与动态路由，使复杂业务工单自动化处理率达到 {rate}%，平均响应延时缩短 {latency_drop}%",
+    "操盘企业级 AI 生产力工具从 0 到 1 商业化落地，首季度实现付费转化率 {conv}%，用户留存(Ret-30)稳定在 {ret}%，带来业务提效 ROI 达 {roi}x"
+  ],
+  "hidden_pain_points": [
+    "很多企业内部大模型项目仅停留在 Demo 玩具阶段，业务方极度焦虑'无法量化 ROI'和'高幻觉率无法落地'",
+    "缺乏成熟的 AI 效果评测体系（Eval Benchmark），每次模型迭代全凭主观感觉，急缺具备科学量化评估与 Badcase 归因拆解能力的人才",
+    "不仅要懂 Prompt 和算法边界，更要具备极强的跨部门推进撕扯力，能把算法能力与传统业务流真正打通并带来留存"
+  ],
+  "golden_star_examples": [
+    {
+      "scenario": "企业级智能知识库与客服 Agent 从 0 到 1 落地",
+      "text": "从 0 到 1 操盘企业级客服知识库问答 Agent 系统。面对垂直领域术语召回不准、长尾问题幻觉率高达 28% 的严峻痛点（Situation/Task），主导引入'向量检索+BM25关键词'多路混合召回架构，配合 BGE-Reranker 重排模型，并设计基于 Golden Dataset 的自动化 Eval 评测看板（Action）。最终将复杂客服问答准确率提升至 91.5%，幻觉率压降至 3.2% 以内，直接分流替代了 42% 的人工初级客服咨询量，月度节约人工运营成本超 15 万元（Result）。"
+    },
+    {
+      "scenario": "复杂审批流大模型工作流(Workflow)编排设计",
+      "text": "主导企业 OA 审批业务流的 LLM 赋能重塑。针对多表单数据抽取易丢字段、长流程推理易失控痛点，设计了基于 Function Calling 与状态机护栏的编排流程，将复杂表单关键要素自动提取准确率提升至 98.4%，跨部门审批流转平均耗时由 36 小时压缩至 4.5 小时，驱动全公司整体审批周转效率提升 65% 以上。"
+    }
+  ]
+}

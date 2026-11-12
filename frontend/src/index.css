@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@page {
+  size: A4 portrait;
+  margin: 12mm 15mm 15mm 15mm;
+}
+
+@media print {
+  html, body, #root, main, section, div {
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    position: static !important;
+    box-shadow: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 隐藏所有界面交互控制区、顶栏、左侧步骤面板、按钮 */
+  .no-print,
+  .print-hide,
+  header,
+  .sidebar-workflow {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  /* 主网格在打印时单列完全铺满 */
+  main {
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+
+  /* 消除画布外部的模拟纸张内边距与阴影，直接映射真实 A4 */
+  .resume-a4-page {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* 防跨页元素被腰斩 */
+  .avoid-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* 打印时去除 Diff 荧光绿背景，保持沉稳墨黑排版 */
+  ins, mark, .diff-insert {
+    background: transparent !important;
+    color: #0f172a !important;
+    text-decoration: none !important;
+    font-weight: 600;
+  }
+}
+
+/* 屏幕显示默认隐藏纯打印元素 */
+.print-only {
+  display: none;
+}
