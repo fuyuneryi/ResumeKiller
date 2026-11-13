@@ -74,4 +74,68 @@ router.post('/ping', async (req: Request, res: Response) => {
   }
 });
 
+// 动态根据 URL 和 Key 获取支持的模型列表
+router.post('/fetch-models', async (req: Request, res: Response) => {
+  try {
+    const config: ProviderConfig = req.body.provider_config;
+    if (!config || !config.apiKey) {
+      return res.status(400).json({ success: false, message: '请先填写 API Key' });
+    }
+
+    const { client } = getLlmClient(config);
+
+    // 调用 OpenAI 兼容标准的 models.list()
+    const response = await client.models.list();
+    const rawList: string[] = [];
+
+    if (response && Array.isArray((response as any).data)) {
+      for (const item of (response as any).data) {
+        if (item && item.id) {
+          rawList.push(String(item.id).trim());
+        }
+      }
+    }
+
+    // 过滤掉非 LLM 对话模型（如 embedding、whisper、tts 等），优先展示可用于简历分析的聊天模型
+    const isExcluded = (id: string) => {
+      const lower = id.toLowerCase();
+      return (
+        lower.includes('embedding') ||
+        lower.includes('rerank') ||
+        lower.includes('whisper') ||
+        lower.includes('tts') ||
+        lower.includes('audio') ||
+        lower.includes('dall-e') ||
+        lower.includes('moderation') ||
+        lower.includes('realtime')
+      );
+    };
+
+    const chatModels = rawList.filter(id => !isExcluded(id));
+    const otherModels = rawList.filter(id => isExcluded(id));
+    const sortedModels = [...chatModels, ...otherModels];
+
+    if (sortedModels.length === 0) {
+      return res.json({
+        success: false,
+        message: '接口未返回任何可用模型，请手动输入模型名称',
+        models: [],
+      });
+    }
+
+    return res.json({
+      success: true,
+      models: sortedModels,
+      total: sortedModels.length,
+    });
+  } catch (err: any) {
+    console.warn('[Fetch Models Error]:', err.message);
+    return res.json({
+      success: false,
+      message: err.message || '获取模型列表失败，该端点可能未开放 /models 接口权限',
+      models: [],
+    });
+  }
+});
+
 export default router;

@@ -11,6 +11,20 @@ export async function pingModel(provider_config: ProviderConfig): Promise<{ succ
   return res.json();
 }
 
+export async function fetchAvailableModels(provider_config: ProviderConfig): Promise<{
+  success: boolean;
+  models?: string[];
+  total?: number;
+  message?: string;
+}> {
+  const res = await fetch(`${API_BASE}/system/fetch-models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider_config }),
+  });
+  return res.json();
+}
+
 export async function parseResumeFile(file: File): Promise<{ success: boolean; text?: string; message?: string }> {
   const formData = new FormData();
   formData.append('file', file);

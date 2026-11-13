@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { X, CheckCircle2, AlertCircle, Loader2, Key, Link as LinkIcon, Cpu } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, CheckCircle2, AlertCircle, Loader2, Key, Link as LinkIcon, Cpu, RefreshCw, Edit3, ListFilter } from 'lucide-react';
 import { ModelProvider, ProviderConfig } from '../types';
-import { pingModel } from '../lib/api';
+import { pingModel, fetchAvailableModels } from '../lib/api';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -10,12 +10,20 @@ interface SettingsModalProps {
   onSave: (config: ProviderConfig) => void;
 }
 
-const PROVIDER_OPTIONS: { label: string; value: ModelProvider; defaultBaseUrl: string; defaultModel: string; hint: string }[] = [
+const PROVIDER_OPTIONS: {
+  label: string;
+  value: ModelProvider;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  commonModels: string[];
+  hint: string;
+}[] = [
   {
     label: 'DeepSeek (首选推荐 · 高性价比)',
     value: 'deepseek',
     defaultBaseUrl: 'https://api.deepseek.com',
     defaultModel: 'deepseek-chat',
+    commonModels: ['deepseek-chat', 'deepseek-reasoner'],
     hint: '支持 DeepSeek-V3 / R1，性价比极高，中文语义理解顶尖',
   },
   {
@@ -23,6 +31,15 @@ const PROVIDER_OPTIONS: { label: string; value: ModelProvider; defaultBaseUrl: s
     value: 'qwen',
     defaultBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
+    commonModels: [
+      'qwen-plus',
+      'qwen-max',
+      'qwen-turbo',
+      'qwen-long',
+      'qwen2.5-72b-instruct',
+      'qwen2.5-32b-instruct',
+      'qwen2.5-14b-instruct',
+    ],
     hint: '通义千问 Plus / Max，国内直连低延迟',
   },
   {
@@ -30,6 +47,7 @@ const PROVIDER_OPTIONS: { label: string; value: ModelProvider; defaultBaseUrl: s
     value: 'kimi',
     defaultBaseUrl: 'https://api.moonshot.cn/v1',
     defaultModel: 'moonshot-v1-8k',
+    commonModels: ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
     hint: '擅长长文本分析与精准语义提炼',
   },
   {
@@ -37,6 +55,14 @@ const PROVIDER_OPTIONS: { label: string; value: ModelProvider; defaultBaseUrl: s
     value: 'openai',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
+    commonModels: [
+      'gpt-4o-mini',
+      'gpt-4o',
+      'chatgpt-4o-latest',
+      'gpt-4-turbo',
+      'o1-mini',
+      'o1-preview',
+    ],
     hint: '官方或海外中转服务，支持 GPT-4o / GPT-4o-mini',
   },
   {
@@ -44,6 +70,7 @@ const PROVIDER_OPTIONS: { label: string; value: ModelProvider; defaultBaseUrl: s
     value: 'custom',
     defaultBaseUrl: '',
     defaultModel: '',
+    commonModels: [],
     hint: '任何遵循 OpenAI ChatCompletions 标准格式的本地或第三方中转接口',
   },
 ];
@@ -58,7 +85,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
+  // 动态模型拉取状态
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchStatus, setFetchStatus] = useState<{ success: boolean; message: string } | null>(null);
+  const [isManualInput, setIsManualInput] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setCurrentConfig(config);
+      setTestResult(null);
+      setFetchStatus(null);
+      setFetchedModels([]);
+      setIsManualInput(false);
+    }
+  }, [isOpen, config]);
+
   if (!isOpen) return null;
+
+  const currentProviderInfo = PROVIDER_OPTIONS.find(p => p.value === currentConfig.provider);
+
+  // 获取当前可用的候选模型（优先使用动态从 URL+Key 查出来的，兜底使用该 Provider 的常用模型）
+  const candidateModels = fetchedModels.length > 0
+    ? fetchedModels
+    : (currentProviderInfo?.commonModels || []);
 
   const handleProviderChange = (provider: ModelProvider) => {
     const selected = PROVIDER_OPTIONS.find(p => p.value === provider);
@@ -68,16 +118,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       baseUrl: selected?.defaultBaseUrl || '',
       modelName: selected?.defaultModel || '',
     });
+    setFetchedModels([]);
+    setFetchStatus(null);
     setTestResult(null);
+    setIsManualInput(false);
   };
 
+  // 根据当前填写的 URL 和 Key 动态拉取模型列表
+  const handleFetchModels = async () => {
+    if (!currentConfig.apiKey) {
+      setFetchStatus({ success: false, message: '请先填写 API Key 才能向接口拉取模型列表' });
+      return;
+    }
+
+    // 规范化 Base URL
+    let cleanedUrl = currentConfig.baseUrl?.trim() || '';
+    if (cleanedUrl) {
+      cleanedUrl = cleanedUrl.replace(/\/+$/, '');
+      if (!cleanedUrl.endsWith('/v1')) {
+        cleanedUrl = `${cleanedUrl}/v1`;
+      }
+    }
+    const finalConfig = { ...currentConfig, baseUrl: cleanedUrl };
+    setCurrentConfig(finalConfig);
+
+    setFetchingModels(true);
+    setFetchStatus(null);
+
+    try {
+      const res = await fetchAvailableModels(finalConfig);
+      if (res.success && res.models && res.models.length > 0) {
+        setFetchedModels(res.models);
+        setFetchStatus({ success: true, message: `成功在线匹配到 ${res.models.length} 个可用模型！` });
+        setIsManualInput(false);
+
+        // 如果当前已填写的模型不在返回的列表中，则自动帮用户选择推荐列表中的第 1 个
+        if (!res.models.includes(currentConfig.modelName || '')) {
+          setCurrentConfig({ ...finalConfig, modelName: res.models[0] });
+        }
+      } else {
+        setFetchStatus({
+          success: false,
+          message: res.message || '该端点未返回模型列表，您可直接在下方列表中选择常用模型或手动输入',
+        });
+      }
+    } catch (err: any) {
+      setFetchStatus({
+        success: false,
+        message: err.message || '网络请求异常，无法拉取模型列表',
+      });
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  // 测试连通性
   const handleTestConnection = async () => {
     if (!currentConfig.apiKey) {
       setTestResult({ success: false, message: '请先填写 API Key' });
       return;
     }
 
-    // 自动清洗与规范化 Base URL，兼容自建网关
     let cleanedUrl = currentConfig.baseUrl?.trim() || '';
     if (cleanedUrl) {
       cleanedUrl = cleanedUrl.replace(/\/+$/, '');
@@ -109,11 +210,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onClose();
   };
 
-  const currentProviderInfo = PROVIDER_OPTIONS.find(p => p.value === currentConfig.provider);
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in">
-      <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden">
+      <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col">
         {/* 标题 */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2">
@@ -129,9 +228,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* 内容 */}
-        <div className="p-6 space-y-4">
+        <div className="p-6 space-y-4 overflow-y-auto max-h-[calc(85vh-120px)]">
           <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200/60 leading-relaxed">
-            🛡️ <b>隐私安全说明</b>：您的 API Key 将直接加密保存在本地浏览器的 LocalStorage 中，服务端仅在发起请求时内存透传，绝不上云落盘。
+            🛡️ <b>隐私安全说明</b>：您的 API Key 将加密存储在本地浏览器 LocalStorage 中，服务端仅在发起请求时内存透传，绝不上云落盘。
           </p>
 
           {/* Provider 选择 */}
@@ -140,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <select
               value={currentConfig.provider}
               onChange={(e) => handleProviderChange(e.target.value as ModelProvider)}
-              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800"
             >
               {PROVIDER_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -165,8 +264,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => {
                 setCurrentConfig({ ...currentConfig, apiKey: e.target.value.trim() });
                 setTestResult(null);
+                setFetchStatus(null);
               }}
-              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-slate-800"
             />
           </div>
 
@@ -181,11 +281,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
             <input
               type="text"
-              placeholder={currentProviderInfo?.defaultBaseUrl || 'http://your-gateway/v1'}
+              placeholder={currentProviderInfo?.defaultBaseUrl || 'https://api.openai.com/v1'}
               value={currentConfig.baseUrl || ''}
               onChange={(e) => {
                 setCurrentConfig({ ...currentConfig, baseUrl: e.target.value.trim() });
                 setTestResult(null);
+                setFetchStatus(null);
               }}
               onBlur={() => {
                 if (currentConfig.baseUrl) {
@@ -196,30 +297,115 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setCurrentConfig({ ...currentConfig, baseUrl: url });
                 }
               }}
-              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-xs"
+              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-xs text-slate-800"
             />
-            <p className="text-[11px] text-slate-400 mt-1">例如 OneAPI / NewAPI 网关：<code>http://llm-api.gs.lan/v1</code></p>
+            <p className="text-[11px] text-slate-400 mt-1">例如 OneAPI / NewAPI / 硅基流动：<code>http://llm-api.gs.lan/v1</code></p>
           </div>
 
-          {/* Model Name (选填) */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1">
-              <Cpu className="w-3.5 h-3.5" />
-              Model Name (指定模型名称)
-            </label>
-            <input
-              type="text"
-              placeholder={currentProviderInfo?.defaultModel || 'deepseek-chat'}
-              value={currentConfig.modelName || ''}
-              onChange={(e) => {
-                setCurrentConfig({ ...currentConfig, modelName: e.target.value.trim() });
-                setTestResult(null);
-              }}
-              className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-xs"
-            />
+          {/* Model Name 核心升级：根据 URL 与 Key 动态拉取下拉选择 */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+                <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Model Name (模型名称)</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                {/* 切换手动输入与下拉模式 */}
+                {candidateModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsManualInput(!isManualInput)}
+                    className="text-[11px] text-slate-500 hover:text-indigo-600 flex items-center gap-1 transition-colors"
+                    title="在下拉点选与手动输入之间切换"
+                  >
+                    {isManualInput ? (
+                      <>
+                        <ListFilter className="w-3 h-3 text-indigo-600" />
+                        <span>切换下拉选择</span>
+                      </>
+                    ) : (
+                      <>
+                        <Edit3 className="w-3 h-3" />
+                        <span>手动自由输入</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {/* 动态在线获取模型列表按钮 */}
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels || !currentConfig.apiKey}
+                  className="px-2 py-0.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md border border-indigo-200/80 flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="根据填写的 Base URL 和 API Key 向服务端查询所有支持的模型"
+                >
+                  <RefreshCw className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                  <span>{fetchingModels ? '查询中...' : '在线拉取模型'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 模型输入/选择控件 */}
+            {!isManualInput && candidateModels.length > 0 ? (
+              /* 下拉匹配选择框 */
+              <div className="relative">
+                <select
+                  value={currentConfig.modelName || ''}
+                  onChange={(e) => {
+                    setCurrentConfig({ ...currentConfig, modelName: e.target.value.trim() });
+                    setTestResult(null);
+                  }}
+                  className="w-full text-xs font-mono rounded-xl border-slate-200 border px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800"
+                >
+                  {/* 如果用户填写的模型不在候选列表里，保留作为首项 */}
+                  {currentConfig.modelName && !candidateModels.includes(currentConfig.modelName) && (
+                    <option value={currentConfig.modelName}>
+                      {currentConfig.modelName} (当前自定义指定)
+                    </option>
+                  )}
+                  {candidateModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              /* 手动自由输入框 (带 datalist 智能补全候选) */
+              <div>
+                <input
+                  type="text"
+                  list="model-candidates"
+                  placeholder={currentProviderInfo?.defaultModel || 'deepseek-chat'}
+                  value={currentConfig.modelName || ''}
+                  onChange={(e) => {
+                    setCurrentConfig({ ...currentConfig, modelName: e.target.value.trim() });
+                    setTestResult(null);
+                  }}
+                  className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-xs text-slate-800"
+                />
+                <datalist id="model-candidates">
+                  {candidateModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+            )}
+
+            {/* 拉取反馈提示 */}
+            {fetchStatus && (
+              <p className={`text-[11px] mt-1 flex items-center gap-1 ${
+                fetchStatus.success ? 'text-emerald-600' : 'text-amber-600'
+              }`}>
+                {fetchStatus.success ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
+                <span>{fetchStatus.message}</span>
+              </p>
+            )}
           </div>
 
-          {/* 测试结果提示 */}
+          {/* 测试连通性结果反馈 */}
           {testResult && (
             <div
               className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
@@ -238,15 +424,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
         </div>
 
-        {/* 底部按钮 */}
-        <div className="flex items-center justify-between px-6 py-4 bg-slate-50 border-t border-slate-100">
+        {/* 底部按钮栏 */}
+        <div className="flex items-center justify-between px-6 py-3.5 bg-slate-50 border-t border-slate-100 shrink-0">
           <button
             type="button"
             onClick={handleTestConnection}
             disabled={testing || !currentConfig.apiKey}
-            className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-100 disabled:opacity-50 flex items-center gap-1.5 shadow-sm"
+            className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50 flex items-center gap-1.5 shadow-2xs transition-colors"
           >
-            {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {testing && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />}
             测试连通性
           </button>
 
@@ -254,14 +440,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 rounded-xl"
+              className="px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 rounded-lg transition-colors"
             >
               取消
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="px-5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-md shadow-indigo-200"
+              className="px-4 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm shadow-indigo-100 transition-all cursor-pointer"
             >
               保存配置
             </button>

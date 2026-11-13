@@ -31,7 +31,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           return (
             <mark
               key={index}
-              className="bg-emerald-100 text-emerald-950 px-1 py-0.5 rounded font-medium border-b border-emerald-300"
+              className="bg-emerald-50 text-emerald-950 px-0.5 py-0.5 font-medium border-b border-emerald-400/80 rounded-sm"
               title="AI 靶向强化内容"
             >
               {text}
