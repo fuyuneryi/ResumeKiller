@@ -222,23 +222,36 @@ router.post('/refactor', async (req: Request, res: Response) => {
     const userMessage = userTemplate(targetJd, targetResume);
     const enrichedUserMessage = knowledgeSection ? `${knowledgeSection}\n\n${userMessage}` : userMessage;
 
-    const completion = await client.chat.completions.create({
-      model: model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: enrichedUserMessage },
-      ],
-      temperature: recommendedConfig.temperature,
-      max_tokens: recommendedConfig.max_tokens,
-    });
+    let completion: any;
+    try {
+      completion = await client.chat.completions.create({
+        model: model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: enrichedUserMessage },
+        ],
+        temperature: recommendedConfig.temperature,
+        max_tokens: recommendedConfig.max_tokens,
+      });
+    } catch (tokenErr: any) {
+      console.warn('[Refactor] 8192 tokens 调用受限，自动降级至 4096 重试:', tokenErr.message);
+      completion = await client.chat.completions.create({
+        model: model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: enrichedUserMessage },
+        ],
+        temperature: recommendedConfig.temperature,
+        max_tokens: 4096,
+      });
+    }
 
     if (!completion?.choices || completion.choices.length === 0) {
       throw new Error(`模型未返回有效生成内容，原始响应: ${JSON.stringify(completion)}`);
     }
 
-    console.log('[Refactor LLM Full Choice 0]:', JSON.stringify(completion.choices[0]));
     let rawResponse = completion.choices[0]?.message?.content || '{}';
-    console.log('[Refactor LLM Raw Response Length]:', rawResponse.length);
+    console.log('[Refactor LLM Raw Response Length]:', rawResponse.length, 'finish_reason:', completion.choices[0]?.finish_reason);
 
     // 智能降级重试：若模型返回了空内容 "{}" 或异常简短，尝试将 system 融入 user 单条消息重发
     if (rawResponse.trim() === '{}' || rawResponse.trim().length < 10) {
@@ -250,33 +263,83 @@ router.post('/refactor', async (req: Request, res: Response) => {
           { role: 'user', content: fallbackPrompt },
         ],
         temperature: 0.2,
-        max_tokens: 3500,
+        max_tokens: 6000,
       });
       rawResponse = retryCompletion?.choices?.[0]?.message?.content || '{}';
       console.log('[Refactor Retry LLM Raw Response Length]:', rawResponse.length);
     }
 
-    const parsedData = safeExtractJson<any>(rawResponse);
+    const extractBlocksFromParsed = (parsed: any): any[] => {
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.blocks)) return parsed.blocks;
+        if (Array.isArray(parsed.resume_blocks)) return parsed.resume_blocks;
+        if (Array.isArray(parsed.modules)) return parsed.modules;
+        if (Array.isArray(parsed.sections)) return parsed.sections;
+        if (parsed.data && Array.isArray(parsed.data.blocks)) return parsed.data.blocks;
+        if (parsed.data && Array.isArray(parsed.data)) return parsed.data;
+        if (parsed.result && Array.isArray(parsed.result)) return parsed.result;
+      }
+      return [];
+    };
 
-    // 智能提取 blocks 数组（多层级容错与多字段兼容）
-    let candidateList: any[] = [];
-    if (Array.isArray(parsedData)) {
-      candidateList = parsedData;
-    } else if (parsedData && typeof parsedData === 'object') {
-      if (Array.isArray(parsedData.blocks)) {
-        candidateList = parsedData.blocks;
-      } else if (Array.isArray(parsedData.resume_blocks)) {
-        candidateList = parsedData.resume_blocks;
-      } else if (Array.isArray(parsedData.modules)) {
-        candidateList = parsedData.modules;
-      } else if (Array.isArray(parsedData.sections)) {
-        candidateList = parsedData.sections;
-      } else if (parsedData.data && Array.isArray(parsedData.data.blocks)) {
-        candidateList = parsedData.data.blocks;
-      } else if (parsedData.data && Array.isArray(parsedData.data)) {
-        candidateList = parsedData.data;
-      } else if (parsedData.result && Array.isArray(parsedData.result)) {
-        candidateList = parsedData.result;
+    const parsedData = safeExtractJson<any>(rawResponse);
+    let candidateList: any[] = extractBlocksFromParsed(parsedData);
+
+    // 核心防截断接力机制：若首次生成触发了 length 截断或漏掉了原简历中的项目经历，自动接力补全全部项目经历与教育背景
+    const finishReason = completion.choices[0]?.finish_reason;
+    const hasProjectBlocks = candidateList.some(
+      (b: any) => b.type === 'project' || String(b.title || '').includes('项目')
+    );
+    const resumeHasProjects = /项目|project/i.test(targetResume);
+
+    if ((finishReason === 'length' || !hasProjectBlocks) && resumeHasProjects) {
+      console.log('[Refactor Continuation] 检测到输出截断或缺少项目经历模块，启动第 2 阶段自动补全全部项目经历...');
+      try {
+        const projPrompt = PROMPTS.refactorProjectsFallback;
+        const projUserMsg = projPrompt.userTemplate(targetJd, targetResume);
+        let projCompletion: any;
+        try {
+          projCompletion = await client.chat.completions.create({
+            model: model,
+            messages: [
+              { role: 'system', content: projPrompt.system },
+              { role: 'user', content: projUserMsg },
+            ],
+            temperature: projPrompt.recommendedConfig.temperature,
+            max_tokens: projPrompt.recommendedConfig.max_tokens,
+          });
+        } catch (e) {
+          projCompletion = await client.chat.completions.create({
+            model: model,
+            messages: [
+              { role: 'system', content: projPrompt.system },
+              { role: 'user', content: projUserMsg },
+            ],
+            temperature: 0.3,
+            max_tokens: 4096,
+          });
+        }
+
+        const projRaw = projCompletion?.choices?.[0]?.message?.content || '{}';
+        console.log('[Refactor Continuation Raw Length]:', projRaw.length);
+        const projParsed = safeExtractJson<any>(projRaw);
+        const projBlocks = extractBlocksFromParsed(projParsed);
+
+        if (projBlocks.length > 0) {
+          // 过滤掉已存在的同名模块，将补全的所有项目经历与教育背景追加进去
+          const existingTitles = new Set(candidateList.map((b: any) => String(b.title || '').trim()));
+          for (const pb of projBlocks) {
+            const pTitle = String(pb.title || '').trim();
+            if (!existingTitles.has(pTitle)) {
+              candidateList.push(pb);
+              existingTitles.add(pTitle);
+            }
+          }
+          console.log('[Refactor Continuation Success] 合并后总模块数:', candidateList.length);
+        }
+      } catch (contErr: any) {
+        console.warn('[Refactor Continuation Warning] 补全项目经历阶段异常:', contErr.message);
       }
     }
 
@@ -311,10 +374,18 @@ router.post('/refactor', async (req: Request, res: Response) => {
   }
 });
 
-// 4. 局部单个 Block 微调 (Step 3 Human-in-the-loop)
+// 4. 局部单个 Block 微调 (Step 3 Human-in-the-loop，支持多轮对话与大 Token 防截断)
 router.post('/refine-block', async (req: Request, res: Response) => {
   try {
-    const { block_id, block_type, block_title, current_text, instruction, provider_config } = req.body;
+    const {
+      block_id,
+      block_type,
+      block_title,
+      current_text,
+      instruction,
+      chat_history,
+      provider_config,
+    } = req.body;
     if (!current_text || !instruction) {
       return res.status(400).json({ success: false, message: '请提供待微调文本及具体修改指令' });
     }
@@ -334,21 +405,62 @@ router.post('/refine-block', async (req: Request, res: Response) => {
       instruction
     );
 
-    const completion = await client.chat.completions.create({
-      model: model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: userMessage },
-      ],
-      temperature: recommendedConfig.temperature,
-      max_tokens: recommendedConfig.max_tokens,
-    });
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: system },
+    ];
+
+    if (Array.isArray(chat_history) && chat_history.length > 0) {
+      const validHistory = chat_history
+        .filter(
+          (item: any) =>
+            item &&
+            (item.role === 'user' || item.role === 'assistant') &&
+            typeof item.content === 'string' &&
+            item.content.trim().length > 0
+        )
+        .slice(-6);
+
+      for (const msg of validHistory) {
+        messages.push({
+          role: msg.role,
+          content: msg.content.trim().slice(0, 600),
+        });
+      }
+    }
+
+    messages.push({ role: 'user', content: userMessage });
+
+    let completion: any;
+    try {
+      completion = await client.chat.completions.create({
+        model: model,
+        messages,
+        temperature: recommendedConfig.temperature,
+        max_tokens: recommendedConfig.max_tokens,
+      });
+    } catch (tokenErr: any) {
+      console.warn('[RefineBlock] 高 max_tokens 或多轮历史调用受限，自动降级至 2048 单轮重试:', tokenErr.message);
+      completion = await client.chat.completions.create({
+        model: model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: userMessage },
+        ],
+        temperature: recommendedConfig.temperature,
+        max_tokens: 2048,
+      });
+    }
 
     if (!completion?.choices || completion.choices.length === 0) {
       throw new Error(`模型未返回有效生成内容，原始响应: ${JSON.stringify(completion)}`);
     }
 
-    const refinedText = completion.choices[0]?.message?.content?.trim() || current_text;
+    let refinedText = completion.choices[0]?.message?.content?.trim() || current_text;
+    // 若大模型输出了外层 markdown 代码块围栏，自动剥离保持纯文本
+    const fencedMatch = refinedText.match(/^```(?:markdown|md|text|txt)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
+    if (fencedMatch && fencedMatch[1]) {
+      refinedText = fencedMatch[1].trim();
+    }
 
     return res.json({
       success: true,

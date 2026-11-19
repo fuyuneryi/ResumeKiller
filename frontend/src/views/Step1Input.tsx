@@ -1,9 +1,10 @@
 import React, { useState, useRef } from 'react';
-import { Upload, Shield, Sparkles, AlertCircle, Loader2, Target, ArrowRight, Camera, Check, FilePlus2, Eraser, FileText } from 'lucide-react';
+import { Upload, Shield, Sparkles, AlertCircle, Loader2, Target, ArrowRight, Camera, Check, FilePlus2, Eraser, ClipboardList } from 'lucide-react';
 import { DEMO_PRESETS } from '../lib/presets';
 import { desensitizeResume } from '../lib/desensitize';
 import { parseResumeFile, parseJdImage } from '../lib/api';
 import { ProviderConfig } from '../types';
+import { ResumeFormModal } from '../components/ResumeFormModal';
 
 interface Step1InputProps {
   jdText: string;
@@ -28,6 +29,9 @@ export const Step1Input: React.FC<Step1InputProps> = ({
 }) => {
   const [activeDemo, setActiveDemo] = useState<string>('blank');
   const [desensitizeEnabled, setDesensitizeEnabled] = useState<boolean>(true);
+
+  // 基础简历填表向导弹窗
+  const [isFormModalOpen, setIsFormModalOpen] = useState<boolean>(false);
 
   // 简历文件上传状态
   const [uploadingResume, setUploadingResume] = useState<boolean>(false);
@@ -149,6 +153,14 @@ export const Step1Input: React.FC<Step1InputProps> = ({
     if (enabled && resumeText) {
       setResumeText(desensitizeResume(resumeText));
     }
+  };
+
+  // 应用表单向导生成的简历文本
+  const handleApplyFormResume = (generatedText: string) => {
+    const finalResume = desensitizeEnabled ? desensitizeResume(generatedText) : generatedText;
+    setResumeText(finalResume);
+    setActiveDemo('');
+    setResumeUploadError(null);
   };
 
   const isReady = jdText.trim().length > 10 && resumeText.trim().length > 10;
@@ -320,7 +332,18 @@ export const Step1Input: React.FC<Step1InputProps> = ({
                 </button>
               )}
 
-              {/* 上传文件按钮 (与左侧截图按钮一致的小胶囊) */}
+              {/* 零基础填表向导按钮 */}
+              <button
+                type="button"
+                onClick={() => setIsFormModalOpen(true)}
+                className="px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100/90 rounded-md flex items-center gap-1.5 transition-colors border border-indigo-200/80 shadow-2xs"
+                title="没有现成简历？使用基础表单向导快速填写生成底稿"
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-indigo-600" />
+                <span>基础表单向导</span>
+              </button>
+
+              {/* 上传文件按钮 */}
               <input
                 type="file"
                 ref={resumeFileInputRef}
@@ -340,7 +363,7 @@ export const Step1Input: React.FC<Step1InputProps> = ({
                 ) : (
                   <Upload className="w-3.5 h-3.5 text-indigo-600" />
                 )}
-                <span>{uploadingResume ? '解析中...' : '上传简历文件'}</span>
+                <span>{uploadingResume ? '解析中...' : '上传简历'}</span>
               </button>
 
               <label className="flex items-center gap-1 text-xs text-slate-700 bg-white hover:bg-slate-100 px-2 py-1 rounded-md cursor-pointer transition-colors border border-slate-200 shadow-2xs">
@@ -374,51 +397,80 @@ export const Step1Input: React.FC<Step1InputProps> = ({
                 setResumeText(e.target.value);
                 setActiveDemo('');
               }}
-              placeholder="在此粘贴您的现有简历纯文本，或点击右上角「上传简历文件」自动提取..."
+              placeholder="在此粘贴您的现有简历纯文本，或点击右上角「上传简历」/「基础表单向导」生成..."
               className="w-full h-full p-4 text-sm leading-relaxed resize-none border-none outline-none focus:ring-0 bg-transparent text-slate-800 placeholder-slate-400 font-sans"
             />
 
-            {/* 当无内容时的雅致占位水印 */}
+            {/* 当无内容时的双卡片向导引导 */}
             {!resumeText && (
-              <div
-                onClick={() => resumeFileInputRef.current?.click()}
-                className="absolute inset-0 m-auto w-fit h-fit flex flex-col items-center justify-center p-6 rounded-2xl border border-dashed border-slate-200 text-slate-400 hover:text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50/30 cursor-pointer transition-all select-none pointer-events-auto"
-              >
-                <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center mb-2 text-slate-500 group-hover:text-indigo-600">
-                  <FileText className="w-5 h-5" />
+              <div className="absolute inset-0 m-auto w-full max-w-md h-fit p-4 flex flex-col items-center justify-center select-none pointer-events-auto">
+                <div className="text-center mb-3">
+                  <div className="text-xs font-bold text-slate-700 mb-0.5">如何准备您的个人底稿？</div>
+                  <div className="text-[11px] text-slate-400">支持上传已有文件，或使用基础表单向导 1 分钟快速生成</div>
                 </div>
-                <div className="text-xs font-semibold text-slate-600 mb-0.5">点击上传或直接在此粘贴简历</div>
-                <div className="text-[11px] text-slate-400">支持 .pdf / .docx / .doc 等格式，自动智能脱敏</div>
+
+                <div className="grid grid-cols-2 gap-3 w-full">
+                  {/* 方式 A：上传已有文件 */}
+                  <div
+                    onClick={() => resumeFileInputRef.current?.click()}
+                    className="p-4 rounded-xl border border-dashed border-slate-200 bg-white/70 hover:bg-indigo-50/40 hover:border-indigo-300 text-slate-600 hover:text-indigo-600 cursor-pointer transition-all flex flex-col items-center text-center group shadow-2xs"
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-slate-100 group-hover:bg-indigo-100 flex items-center justify-center mb-2 text-slate-600 group-hover:text-indigo-600 transition-colors">
+                      <Upload className="w-4.5 h-4.5" />
+                    </div>
+                    <span className="text-xs font-bold text-slate-800 group-hover:text-indigo-700">已有简历文件</span>
+                    <span className="text-[10px] text-slate-400 mt-0.5">点击上传 .pdf / .docx</span>
+                  </div>
+
+                  {/* 方式 B：零基础填写表单向导 */}
+                  <div
+                    onClick={() => setIsFormModalOpen(true)}
+                    className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-100/60 hover:border-indigo-400 text-indigo-700 cursor-pointer transition-all flex flex-col items-center text-center group shadow-2xs"
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-indigo-100 group-hover:bg-indigo-200 flex items-center justify-center mb-2 text-indigo-700 transition-colors">
+                      <ClipboardList className="w-4.5 h-4.5" />
+                    </div>
+                    <span className="text-xs font-bold text-indigo-950">没有现成简历？</span>
+                    <span className="text-[10px] text-indigo-600 font-medium mt-0.5">填写基础表单快速生成</span>
+                  </div>
+                </div>
               </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* 底部居中触发体检大按钮 */}
+      {/* 底部居中触发大按钮 */}
       <div className="shrink-0 pt-0.5 pb-1 flex flex-col items-center justify-center">
         <button
           onClick={onStartDiagnosis}
           disabled={!isReady || loading}
-          className="w-full sm:w-auto min-w-[360px] h-11 px-8 rounded-xl font-bold text-sm text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-all shadow-md shadow-indigo-200/60 active:scale-[0.99] cursor-pointer"
+          className="w-full sm:w-auto min-w-[320px] h-11 px-8 rounded-xl font-bold text-sm text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-all shadow-md shadow-indigo-200/60 active:scale-[0.99] cursor-pointer"
         >
           {loading ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin text-white" />
-              <span>深度靶向诊断中，请稍候...</span>
+              <span>正在分析简历，请稍候...</span>
             </>
           ) : (
             <>
               <Target className="w-4 h-4 text-indigo-100" />
-              <span>开始靶向体检诊断 (解析 3 个秒拒硬伤)</span>
+              <span>开始简历修改</span>
               <ArrowRight className="w-4 h-4 text-indigo-100" />
             </>
           )}
         </button>
         <p className="text-[11px] text-slate-400 mt-1">
-          {!isReady ? '请先在左右两侧分别填入目标 JD 和个人简历文本（各大于 10 字）' : '点击将结合岗位深度剖析匹配度与硬伤淘汰点'}
+          {!isReady ? '请先在左右两侧分别填入目标 JD 和个人简历文本（各大于 10 字）' : '结合目标岗位要求，分析匹配情况并提供修改方案'}
         </p>
       </div>
+
+      {/* 基础简历填表向导弹窗 */}
+      <ResumeFormModal
+        isOpen={isFormModalOpen}
+        onClose={() => setIsFormModalOpen(false)}
+        onApplyResumeText={handleApplyFormResume}
+      />
     </div>
   );
 };

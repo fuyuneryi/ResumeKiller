@@ -19,9 +19,9 @@ export const Header: React.FC<HeaderProps> = ({
   hasKeyConfigured,
 }) => {
   const steps = [
-    { num: 1, label: '意向录入' },
-    { num: 2, label: '靶向体检' },
-    { num: 3, label: '双栏协同重构' },
+    { num: 1, label: '内容录入' },
+    { num: 2, label: '匹配分析' },
+    { num: 3, label: '简历修改' },
   ];
 
   return (
@@ -34,9 +34,6 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="font-bold text-sm text-slate-900 tracking-tight">ResumeKiller</span>
-            <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200/80">
-              靶向狙击器
-            </span>
           </div>
         </div>
 

@@ -30,6 +30,7 @@ export function App() {
   const [resumeText, setResumeText] = useState<string>('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
   const [blocks, setBlocks] = useState<ResumeBlock[]>([]);
+  const [activeBlockIndex, setActiveBlockIndex] = useState<number>(0);
 
   // 保存与定稿状态
   const [isSaved, setIsSaved] = useState<boolean>(false);
@@ -127,6 +128,7 @@ export function App() {
       const res = await refactorResume(sessionId, jdText, resumeText, providerConfig);
       if (res.success && res.blocks && res.blocks.length > 0) {
         setBlocks(res.blocks);
+        setActiveBlockIndex(0);
         setPreviewMode('refactored'); // 自动切到重构预览
         setCurrentStep(3);
         setMaxReachedStep(prev => Math.max(prev, 3));
@@ -156,11 +158,15 @@ export function App() {
     }
     if (session.blocks_json) {
       try {
-        setBlocks(JSON.parse(session.blocks_json));
-        setPreviewMode('refactored');
-        setCurrentStep(3);
-        setMaxReachedStep(3);
-        return;
+        const parsedBlocks = JSON.parse(session.blocks_json);
+        if (Array.isArray(parsedBlocks) && parsedBlocks.length > 0) {
+          setBlocks(parsedBlocks);
+          setActiveBlockIndex(0);
+          setPreviewMode('refactored');
+          setCurrentStep(3);
+          setMaxReachedStep(3);
+          return;
+        }
       } catch (e) {}
     }
     setCurrentStep(2);
@@ -169,7 +175,7 @@ export function App() {
   const hasKeyConfigured = Boolean(providerConfig.apiKey && providerConfig.apiKey.trim().length > 0);
 
   return (
-    <div className="h-screen flex flex-col bg-slate-50/70 font-sans text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900 overflow-hidden">
+    <div className="h-screen flex flex-col bg-slate-50/70 font-sans text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900 overflow-hidden print:h-auto print:overflow-visible">
       {/* 顶部主导航栏 (全宽通栏铺满) */}
       <Header
         currentStep={currentStep}
@@ -211,7 +217,7 @@ export function App() {
 
       {/* 步骤 3：双栏协同重构 (全屏铺满黄金协同分屏) */}
       {currentStep === 3 && (
-        <div className="flex-1 flex flex-col h-[calc(100vh-3.75rem)] overflow-hidden animate-in fade-in duration-200">
+        <div className="flex-1 flex flex-col h-[calc(100vh-3.75rem)] overflow-hidden animate-in fade-in duration-200 print:h-auto print:overflow-visible">
           {/* 移动端/小屏顶栏切换 */}
           <div className="lg:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-around text-xs font-bold no-print shrink-0">
             <button
@@ -237,7 +243,7 @@ export function App() {
             <section className={`lg:col-span-5 flex flex-col h-full bg-white rounded-2xl border border-slate-200/90 p-4 overflow-hidden shadow-sm no-print sidebar-workflow ${
               mobileTab === 'workflow' ? 'flex' : 'hidden lg:flex'
             }`}>
-              <div className="flex-1 overflow-y-auto pr-1">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                 <Step3Refactor
                   sessionId={sessionId}
                   targetTitle={targetTitle}
@@ -249,12 +255,14 @@ export function App() {
                   versionName={versionName}
                   onSaveFinalized={handleSaveFinalized}
                   onMarkUnsaved={() => setIsSaved(false)}
+                  activeBlockIndex={activeBlockIndex}
+                  setActiveBlockIndex={setActiveBlockIndex}
                 />
               </div>
             </section>
 
             {/* 右侧：常驻真实 A4 简历画布 (7 列) */}
-            <section className={`lg:col-span-7 h-full flex flex-col overflow-hidden ${
+            <section className={`lg:col-span-7 h-full flex flex-col overflow-hidden print-canvas-section print:block ${
               mobileTab === 'preview' ? 'flex' : 'hidden lg:flex'
             }`}>
               <ResumePreviewCard
@@ -263,6 +271,8 @@ export function App() {
                 blocks={blocks}
                 viewMode={previewMode}
                 setViewMode={setPreviewMode}
+                activeBlockIndex={activeBlockIndex}
+                onSelectBlockIndex={setActiveBlockIndex}
               />
             </section>
           </main>

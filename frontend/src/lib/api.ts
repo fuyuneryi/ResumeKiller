@@ -73,6 +73,11 @@ export async function refactorResume(
   return res.json();
 }
 
+export interface RefineChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export async function refineBlock(
   session_id: string,
   block_id: string,
@@ -80,7 +85,8 @@ export async function refineBlock(
   block_title: string,
   current_text: string,
   instruction: string,
-  provider_config: ProviderConfig
+  provider_config: ProviderConfig,
+  chat_history?: RefineChatMessage[]
 ): Promise<{ success: boolean; block_id?: string; refined_text?: string; message?: string }> {
   const res = await fetch(`${API_BASE}/resume/refine-block`, {
     method: 'POST',
@@ -92,6 +98,7 @@ export async function refineBlock(
       block_title,
       current_text,
       instruction,
+      chat_history,
       provider_config,
     }),
   });

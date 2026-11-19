@@ -7,7 +7,7 @@ export async function exportToDocx(title: string, blocks: ResumeBlock[]): Promis
   // 大标题
   children.push(
     new Paragraph({
-      text: title || '靶向定制个人简历',
+      text: title || '个人求职简历',
       heading: HeadingLevel.TITLE,
       spacing: { after: 300 },
     })

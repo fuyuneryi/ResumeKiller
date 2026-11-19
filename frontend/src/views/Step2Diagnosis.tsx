@@ -85,19 +85,19 @@ export const Step2Diagnosis: React.FC<Step2DiagnosisProps> = ({
         </div>
       </div>
 
-      {/* 两列排布：硬伤 vs 隐性痛点 (充满中间区域) */}
+      {/* 两列排布：待改进项 vs 核心关注点 (充满中间区域) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1">
-        {/* 左栏：三大致命秒拒硬伤 (红/橙高对比卡) */}
+        {/* 左栏：主要待改进项 (红/橙高对比卡) */}
         <div className="bg-white p-5 rounded-xl border border-rose-100 shadow-2xs flex flex-col space-y-3.5">
           <div className="flex items-center justify-between pb-2.5 border-b border-rose-100 shrink-0">
             <div className="flex items-center gap-2">
               <div className="w-6 h-6 rounded-md bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
                 <AlertTriangle className="w-3.5 h-3.5" />
               </div>
-              <h3 className="font-bold text-xs text-slate-900">三大秒拒硬伤 (初筛淘汰触发点)</h3>
+              <h3 className="font-bold text-xs text-slate-900">主要待改进项 (核心差距点)</h3>
             </div>
             <span className="text-[11px] font-semibold text-rose-600 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200/60">
-              需重点重构
+              建议重点修改
             </span>
           </div>
 
@@ -116,17 +116,17 @@ export const Step2Diagnosis: React.FC<Step2DiagnosisProps> = ({
           </div>
         </div>
 
-        {/* 右栏：业务团队隐性痛点与考核潜台词 (蓝/靛高对比卡) */}
+        {/* 右栏：岗位核心关注点 (蓝/靛高对比卡) */}
         <div className="bg-white p-5 rounded-xl border border-sky-100 shadow-2xs flex flex-col space-y-3.5">
           <div className="flex items-center justify-between pb-2.5 border-b border-sky-100 shrink-0">
             <div className="flex items-center gap-2">
               <div className="w-6 h-6 rounded-md bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-600">
                 <Lightbulb className="w-3.5 h-3.5" />
               </div>
-              <h3 className="font-bold text-xs text-slate-900">业务团队隐性考核 (提分暗线)</h3>
+              <h3 className="font-bold text-xs text-slate-900">岗位核心关注点 (加分建议)</h3>
             </div>
             <span className="text-[11px] font-semibold text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full border border-sky-200/60">
-              主管面试考点
+              面试重点考察
             </span>
           </div>
 
@@ -165,12 +165,12 @@ export const Step2Diagnosis: React.FC<Step2DiagnosisProps> = ({
           {loadingRefactor ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin text-white" />
-              <span>STAR 框架智能重构中 (破除硬伤)...</span>
+              <span>正在生成简历修改建议...</span>
             </>
           ) : (
             <>
               <Sparkles className="w-4 h-4 text-indigo-100" />
-              <span>进入双栏协同重构 (按 STAR 法则重写)</span>
+              <span>进入简历修改</span>
               <ArrowRight className="w-4 h-4 text-indigo-100" />
             </>
           )}

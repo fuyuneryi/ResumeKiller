@@ -46,16 +46,25 @@
     print-color-adjust: exact;
   }
 
-  /* 隐藏所有界面交互控制区、顶栏、左侧步骤面板、按钮 */
+  /* 隐藏所有界面交互控制区、顶栏、左侧步骤面板、按钮及礼花 canvas */
   .no-print,
   .print-hide,
   header,
-  .sidebar-workflow {
+  .sidebar-workflow,
+  canvas {
     display: none !important;
   }
 
   .print-only {
     display: block !important;
+  }
+
+  /* 强制恢复右侧 A4 画布容器在打印视口(< 1024px)下的可见性，覆盖 Tailwind 的 hidden lg:flex */
+  .print-canvas-section {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
   }
 
   /* 主网格在打印时单列完全铺满 */
@@ -66,16 +75,25 @@
     max-width: 100% !important;
   }
 
-  /* 消除画布外部的模拟纸张内边距与阴影，直接映射真实 A4 */
+  /* 消除画布外部的模拟纸张内边距与阴影，直接映射真实 A4（保留 2px 水平安全余量防右缘抗锯齿贴边） */
   .resume-a4-page {
     width: 100% !important;
     max-width: 100% !important;
     min-height: auto !important;
-    padding: 0 !important;
+    padding: 0 2px !important;
     margin: 0 !important;
     border: none !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+  }
+
+  /* 清除“当前审阅中”高亮边框与背景，保证打印纸张绝对纯净 */
+  .resume-a4-page .avoid-break {
+    box-shadow: none !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
   }
 
   /* 防跨页元素被腰斩 */
