@@ -5,6 +5,7 @@ import mammoth from 'mammoth';
 import { randomUUID } from 'crypto';
 import { getLlmClient, safeExtractJson } from '../services/llm';
 import { PROMPTS } from '../services/prompts';
+import { sanitizeResumeBlockText } from '../services/outputSanitizer';
 import { getSessionById, saveSession } from '../db';
 import { DiagnosisResult, ProviderConfig, ResumeBlock } from '../types';
 import { matchDomainKnowledge, buildKnowledgePromptSection } from '../services/knowledgeMatcher';
@@ -354,8 +355,8 @@ router.post('/refactor', async (req: Request, res: Response) => {
       type: b.type || 'other',
       title: b.title || `模块 ${index + 1}`,
       original_text: b.original_text || '',
-      refactored_text: b.refactored_text || '',
-      change_rationale: b.change_rationale || '对标目标岗位强化表达',
+      refactored_text: sanitizeResumeBlockText(b.refactored_text || ''),
+      change_rationale: sanitizeResumeBlockText(b.change_rationale || '对标目标岗位强化表达'),
       status: 'accepted',
     }));
 
@@ -455,12 +456,9 @@ router.post('/refine-block', async (req: Request, res: Response) => {
       throw new Error(`模型未返回有效生成内容，原始响应: ${JSON.stringify(completion)}`);
     }
 
-    let refinedText = completion.choices[0]?.message?.content?.trim() || current_text;
-    // 若大模型输出了外层 markdown 代码块围栏，自动剥离保持纯文本
-    const fencedMatch = refinedText.match(/^```(?:markdown|md|text|txt)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
-    if (fencedMatch && fencedMatch[1]) {
-      refinedText = fencedMatch[1].trim();
-    }
+    const rawRefinedText = completion.choices[0]?.message?.content?.trim() || current_text;
+    const sanitized = sanitizeResumeBlockText(rawRefinedText);
+    const refinedText = sanitized || current_text;
 
     return res.json({
       success: true,

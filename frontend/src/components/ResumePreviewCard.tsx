@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Printer, FileDown, Copy, Check, Sparkles, FileText, Eye, Palette } from 'lucide-react';
+import { Printer, FileDown, Copy, Check, Sparkles, FileText, Eye, Palette, GripVertical } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ResumeBlock } from '../types';
 import { exportToDocx } from '../lib/exportDocx';
@@ -17,6 +17,8 @@ interface ResumePreviewCardProps {
   setViewMode: (mode: 'refactored' | 'original') => void;
   activeBlockIndex?: number;
   onSelectBlockIndex?: (idx: number) => void;
+  editorMode?: boolean;
+  onReorderBlocks?: (fromIndex: number, toIndex: number) => void;
 }
 
 export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
@@ -27,16 +29,303 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
   setViewMode,
   activeBlockIndex,
   onSelectBlockIndex,
+  editorMode = false,
+  onReorderBlocks,
 }) => {
   const [copied, setCopied] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [highlightDiff, setHighlightDiff] = useState(true);
   const [templateId, setTemplateId] = useState<ResumeTemplateId>('geek-markdown');
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ index: number; position: 'before' | 'after' } | null>(null);
+  const [dragPointer, setDragPointer] = useState<{ x: number; y: number } | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const blockRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const blocksRef = useRef<ResumeBlock[]>(blocks);
+  blocksRef.current = blocks;
+  const onReorderBlocksRef = useRef(onReorderBlocks);
+  onReorderBlocksRef.current = onReorderBlocks;
+
+  const pendingDragRef = useRef<{
+    index: number;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+  const activeDragRef = useRef<{ index: number; clientX: number; clientY: number } | null>(null);
+  const dropTargetRef = useRef<{ index: number; position: 'before' | 'after' } | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+  const rafIdRef = useRef<number | null>(null);
+  const prevBodyStyleRef = useRef<{ userSelect: string; cursor: string } | null>(null);
+  const cleanupGlobalListenersRef = useRef<(() => void) | null>(null);
 
   const hasBlocks = blocks && blocks.length > 0;
+  const showStructuredView = (viewMode === 'refactored' || editorMode) && hasBlocks;
+  const canReorder = Boolean(onReorderBlocks && showStructuredView && blocks.length > 1);
+  const canReorderRef = useRef<boolean>(canReorder);
+  canReorderRef.current = canReorder;
   const currentTemplate = RESUME_TEMPLATES.find(t => t.id === templateId) || RESUME_TEMPLATES[0];
+
+  const computeTargetIndex = (
+    fromIdx: number | null,
+    targetIdx: number,
+    position: 'before' | 'after'
+  ): number | null => {
+    if (fromIdx === null) return null;
+    const insertSlot = position === 'before' ? targetIdx : targetIdx + 1;
+    if (insertSlot === fromIdx || insertSlot === fromIdx + 1) return null;
+    return insertSlot > fromIdx ? insertSlot - 1 : insertSlot;
+  };
+
+  const computeDropTargetFromY = (
+    clientY: number
+  ): { index: number; position: 'before' | 'after' } | null => {
+    const len = blocksRef.current.length;
+    if (len === 0) return null;
+
+    const firstRect = blockRefs.current[0]?.getBoundingClientRect();
+    if (firstRect && clientY < firstRect.top) {
+      return { index: 0, position: 'before' };
+    }
+
+    for (let i = 0; i < len; i += 1) {
+      const el = blockRefs.current[i];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY <= rect.bottom) {
+        const midpoint = rect.top + rect.height / 2;
+        return { index: i, position: clientY < midpoint ? 'before' : 'after' };
+      }
+      const nextEl = blockRefs.current[i + 1];
+      if (nextEl) {
+        const nextRect = nextEl.getBoundingClientRect();
+        if (clientY < nextRect.top) {
+          return { index: i, position: 'after' };
+        }
+      }
+    }
+
+    return { index: len - 1, position: 'after' };
+  };
+
+  const updateDropTarget = (clientY: number) => {
+    const nextTarget = computeDropTargetFromY(clientY);
+    const prev = dropTargetRef.current;
+    if (
+      (prev === null && nextTarget === null) ||
+      (prev && nextTarget && prev.index === nextTarget.index && prev.position === nextTarget.position)
+    ) {
+      return;
+    }
+    dropTargetRef.current = nextTarget;
+    setDropTarget(nextTarget);
+  };
+
+  const stopAutoScrollLoop = () => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  };
+
+  const startAutoScrollLoop = () => {
+    if (rafIdRef.current !== null) return;
+    const EDGE_ZONE = 84;
+    const MIN_SCROLL_SPEED = 3;
+    const MAX_SCROLL_SPEED = 16;
+
+    const step = () => {
+      const drag = activeDragRef.current;
+      const container = scrollContainerRef.current;
+      if (!drag || !container) {
+        rafIdRef.current = null;
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const pointerY = drag.clientY;
+      let scrollDelta = 0;
+
+      if (pointerY < rect.top + EDGE_ZONE && container.scrollTop > 0) {
+        const ratio = Math.min(1, Math.max(0, (rect.top + EDGE_ZONE - pointerY) / EDGE_ZONE));
+        scrollDelta = -(MIN_SCROLL_SPEED + (MAX_SCROLL_SPEED - MIN_SCROLL_SPEED) * ratio * ratio);
+      } else if (
+        pointerY > rect.bottom - EDGE_ZONE &&
+        container.scrollTop + container.clientHeight < container.scrollHeight - 1
+      ) {
+        const ratio = Math.min(1, Math.max(0, (pointerY - (rect.bottom - EDGE_ZONE)) / EDGE_ZONE));
+        scrollDelta = MIN_SCROLL_SPEED + (MAX_SCROLL_SPEED - MIN_SCROLL_SPEED) * ratio * ratio;
+      }
+
+      if (scrollDelta !== 0) {
+        const beforeTop = container.scrollTop;
+        container.scrollTop = beforeTop + scrollDelta;
+        if (container.scrollTop !== beforeTop) {
+          updateDropTarget(drag.clientY);
+        }
+      }
+
+      rafIdRef.current = requestAnimationFrame(step);
+    };
+
+    rafIdRef.current = requestAnimationFrame(step);
+  };
+
+  useEffect(() => {
+    return () => {
+      cleanupGlobalListenersRef.current?.();
+    };
+  }, []);
+
+  const handleBlockPointerDown = (e: React.PointerEvent<HTMLDivElement>, idx: number) => {
+    if (!canReorderRef.current) return;
+    if (e.button !== 0) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button, a, input, textarea, select')) return;
+
+    cleanupGlobalListenersRef.current?.();
+
+    const DRAG_ACTIVATION_THRESHOLD = 6;
+    pendingDragRef.current = {
+      index: idx,
+      startX: e.clientX,
+      startY: e.clientY,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    };
+
+    const activateDrag = (clientX: number, clientY: number) => {
+      const pending = pendingDragRef.current;
+      if (!pending || activeDragRef.current) return;
+      pendingDragRef.current = null;
+      activeDragRef.current = { index: pending.index, clientX, clientY };
+      suppressClickRef.current = true;
+      window.getSelection()?.removeAllRanges();
+      prevBodyStyleRef.current = {
+        userSelect: document.body.style.userSelect,
+        cursor: document.body.style.cursor,
+      };
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'grabbing';
+      setDraggedIndex(pending.index);
+      setDragPointer({ x: clientX, y: clientY });
+      updateDropTarget(clientY);
+      startAutoScrollLoop();
+    };
+
+    const handleGlobalPointerMove = (ev: PointerEvent) => {
+      if (pendingDragRef.current) {
+        pendingDragRef.current.clientX = ev.clientX;
+        pendingDragRef.current.clientY = ev.clientY;
+        const dx = ev.clientX - pendingDragRef.current.startX;
+        const dy = ev.clientY - pendingDragRef.current.startY;
+        if (Math.hypot(dx, dy) >= DRAG_ACTIVATION_THRESHOLD) {
+          activateDrag(ev.clientX, ev.clientY);
+        }
+        return;
+      }
+
+      if (activeDragRef.current) {
+        activeDragRef.current.clientX = ev.clientX;
+        activeDragRef.current.clientY = ev.clientY;
+        setDragPointer({ x: ev.clientX, y: ev.clientY });
+        updateDropTarget(ev.clientY);
+      }
+    };
+
+    const handleGlobalWheel = (ev: WheelEvent) => {
+      if (pendingDragRef.current && !activeDragRef.current) {
+        activateDrag(
+          ev.clientX || pendingDragRef.current.clientX,
+          ev.clientY || pendingDragRef.current.clientY
+        );
+      }
+      if (!activeDragRef.current) return;
+
+      ev.preventDefault();
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      let dy = ev.deltaY;
+      if (ev.deltaMode === 1) {
+        dy *= 32;
+      } else if (ev.deltaMode === 2) {
+        dy *= container.clientHeight;
+      }
+      if (dy !== 0) {
+        container.scrollTop += dy;
+      }
+      if (ev.clientY) {
+        activeDragRef.current.clientX = ev.clientX;
+        activeDragRef.current.clientY = ev.clientY;
+        setDragPointer({ x: ev.clientX, y: ev.clientY });
+      }
+      updateDropTarget(activeDragRef.current.clientY);
+    };
+
+    const cleanup = () => {
+      const wasActive = Boolean(activeDragRef.current);
+      stopAutoScrollLoop();
+      window.removeEventListener('pointermove', handleGlobalPointerMove);
+      window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleGlobalCancel);
+      window.removeEventListener('wheel', handleGlobalWheel);
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      if (cleanupGlobalListenersRef.current === cleanup) {
+        cleanupGlobalListenersRef.current = null;
+      }
+      pendingDragRef.current = null;
+      activeDragRef.current = null;
+      dropTargetRef.current = null;
+      setDraggedIndex(null);
+      setDropTarget(null);
+      setDragPointer(null);
+      if (prevBodyStyleRef.current) {
+        document.body.style.userSelect = prevBodyStyleRef.current.userSelect;
+        document.body.style.cursor = prevBodyStyleRef.current.cursor;
+        prevBodyStyleRef.current = null;
+      }
+      if (wasActive) {
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      } else {
+        suppressClickRef.current = false;
+      }
+    };
+
+    const handleGlobalPointerUp = (ev: PointerEvent) => {
+      const active = activeDragRef.current;
+      const finalDrop = active ? computeDropTargetFromY(ev.clientY) || dropTargetRef.current : null;
+      cleanup();
+      if (active && finalDrop) {
+        const finalToIdx = computeTargetIndex(active.index, finalDrop.index, finalDrop.position);
+        if (finalToIdx !== null && finalToIdx !== active.index) {
+          onReorderBlocksRef.current?.(active.index, finalToIdx);
+        }
+      }
+    };
+
+    const handleGlobalCancel = () => {
+      cleanup();
+    };
+
+    const handleGlobalKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cleanup();
+      }
+    };
+
+    cleanupGlobalListenersRef.current = cleanup;
+    window.addEventListener('pointermove', handleGlobalPointerMove);
+    window.addEventListener('pointerup', handleGlobalPointerUp);
+    window.addEventListener('pointercancel', handleGlobalCancel);
+    window.addEventListener('wheel', handleGlobalWheel, { passive: false });
+    window.addEventListener('keydown', handleGlobalKeyDown);
+  };
 
   // 根据目标岗位名称智能自动推荐默认模板（技术岗 vs 非技术岗）
   useEffect(() => {
@@ -49,18 +338,19 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
 
   // 当左侧线性切换模块时，右侧 A4 画布自动平滑滚动定位到对应模块
   useEffect(() => {
-    if (viewMode === 'refactored' && activeBlockIndex !== undefined && blockRefs.current[activeBlockIndex]) {
+    if (activeDragRef.current) return;
+    if (showStructuredView && activeBlockIndex !== undefined && blockRefs.current[activeBlockIndex]) {
       blockRefs.current[activeBlockIndex]?.scrollIntoView({
         behavior: 'smooth',
         block: 'nearest',
       });
     }
-  }, [activeBlockIndex, viewMode]);
+  }, [activeBlockIndex, showStructuredView]);
 
   // 复制纯文本/Markdown
   const handleCopy = async () => {
     let content = '';
-    if (viewMode === 'refactored' && hasBlocks) {
+    if (showStructuredView) {
       content = blocks
         .map(b => {
           const text = b.status === 'rejected' ? b.original_text : b.refactored_text;
@@ -107,19 +397,30 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
 
   // 根據所選 GitHub 模板風格返回章節標題樣式
   const renderSectionHeader = (block: ResumeBlock, isActive: boolean, isRejected: boolean) => {
+    const dragHandle = canReorder ? (
+      <span
+        className="print-hide drag-handle touch-none inline-flex items-center text-slate-300 group-hover:text-indigo-500 transition-colors cursor-grab active:cursor-grabbing shrink-0"
+        title="按住上下拖动调整模块顺序（支持滚轮或边缘自动滚动）"
+      >
+        <GripVertical className="w-3.5 h-3.5" />
+      </span>
+    ) : null;
+
     const statusBadge = (
       <div className="flex items-center gap-1.5 print-hide">
         {isActive && (
           <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100/90 px-2 py-0.5 rounded-md">
-            👈 当前审阅
+            {editorMode ? '👈 当前编辑中' : '👈 当前审阅'}
           </span>
         )}
-        {isRejected ? (
-          <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded">使用原稿</span>
-        ) : (
-          <span className="text-[10px] text-emerald-700 bg-emerald-50 font-semibold px-2 py-0.5 rounded border border-emerald-200/70">
-            ✓ 已修改
-          </span>
+        {!editorMode && (
+          isRejected ? (
+            <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded">使用原稿</span>
+          ) : (
+            <span className="text-[10px] text-emerald-700 bg-emerald-50 font-semibold px-2 py-0.5 rounded border border-emerald-200/70">
+              ✓ 已修改
+            </span>
+          )
         )}
       </div>
     );
@@ -128,31 +429,45 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
       case 'jakes-latex':
         return (
           <div className="flex items-center justify-between pb-1 border-b-[1.5px] border-slate-900 mb-2">
-            <h2 className="text-xs sm:text-[13px] font-bold text-slate-950 uppercase tracking-widest">
-              {block.title}
+            <h2 className="text-xs sm:text-[13px] font-bold text-slate-950 uppercase tracking-widest flex items-center gap-1.5">
+              {dragHandle}
+              <span>{block.title}</span>
             </h2>
             {statusBadge}
           </div>
         );
 
-      case 'awesome-modern':
+      case 'awesome-modern': {
+        const delimMatch = block.title.match(/^([^：:·\s]{1,6})[：:·\s]+(.+)$/);
+        let badgeText = block.title;
+        let restText = '';
+        if (delimMatch) {
+          badgeText = delimMatch[1];
+          restText = delimMatch[2];
+        } else if (block.title.length > 6) {
+          badgeText = block.title.slice(0, 4);
+          restText = block.title.slice(4).replace(/^[：:·\s]+/, '');
+        }
         return (
           <div className="flex items-center justify-between pb-1.5 border-b border-indigo-100 mb-2.5">
             <h2 className="text-xs sm:text-[13px] font-extrabold text-slate-900 flex items-center gap-2">
+              {dragHandle}
               <span className="px-2 py-0.5 rounded bg-indigo-600 text-white text-[11px] font-bold tracking-wide">
-                {block.title.slice(0, 4)}
+                {badgeText}
               </span>
-              {block.title.length > 4 && <span>{block.title.slice(4).replace(/^[：:·\s]+/, '')}</span>}
+              {restText && <span>{restText}</span>}
             </h2>
             {statusBadge}
           </div>
         );
+      }
 
       case 'executive-minimal':
         return (
           <div className="flex items-center justify-between pb-1.5 border-b-2 border-double border-slate-400 mb-2.5">
-            <h2 className="text-xs sm:text-[13px] font-bold text-slate-800 tracking-wider">
-              ◆ {block.title}
+            <h2 className="text-xs sm:text-[13px] font-bold text-slate-800 tracking-wider flex items-center gap-1.5">
+              {dragHandle}
+              <span>◆ {block.title}</span>
             </h2>
             {statusBadge}
           </div>
@@ -163,6 +478,7 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
         return (
           <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 mb-2">
             <h2 className="text-xs sm:text-[13px] font-bold text-slate-900 flex items-center gap-2">
+              {dragHandle}
               <span className="w-1 h-4 bg-slate-900 rounded-xs"></span>
               <span>{block.title}</span>
             </h2>
@@ -302,31 +618,33 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
       {/* 顶部预览控制工具栏 */}
       <div className="no-print bg-white px-3.5 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs">
-            <button
-              onClick={() => setViewMode('refactored')}
-              disabled={!hasBlocks}
-              className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
-                viewMode === 'refactored' && hasBlocks
-                  ? 'bg-white text-indigo-700 shadow-2xs font-bold'
-                  : 'text-slate-500 hover:text-slate-800 disabled:opacity-30 disabled:cursor-not-allowed'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-              <span>修改后预览</span>
-            </button>
-            <button
-              onClick={() => setViewMode('original')}
-              className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
-                viewMode === 'original' || !hasBlocks
-                  ? 'bg-white text-slate-900 shadow-2xs font-bold'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
-              <span>原始底稿</span>
-            </button>
-          </div>
+          {!editorMode && (
+            <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs">
+              <button
+                onClick={() => setViewMode('refactored')}
+                disabled={!hasBlocks}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
+                  viewMode === 'refactored' && hasBlocks
+                    ? 'bg-white text-indigo-700 shadow-2xs font-bold'
+                    : 'text-slate-500 hover:text-slate-800 disabled:opacity-30 disabled:cursor-not-allowed'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <span>修改后预览</span>
+              </button>
+              <button
+                onClick={() => setViewMode('original')}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
+                  viewMode === 'original' || !hasBlocks
+                    ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-slate-400" />
+                <span>原始底稿</span>
+              </button>
+            </div>
+          )}
 
           {/* 简历模板风格切换按钮 (GitHub 技术岗 & 非技术岗模板库) */}
           <div className="relative">
@@ -414,7 +732,7 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
 
         {/* 快捷交付动作按钮 */}
         <div className="flex items-center gap-1.5">
-          {viewMode === 'refactored' && hasBlocks && (
+          {!editorMode && viewMode === 'refactored' && hasBlocks && (
             <button
               onClick={() => setHighlightDiff(!highlightDiff)}
               className={`p-1.5 rounded-lg text-xs font-medium border flex items-center gap-1 transition-colors ${
@@ -455,7 +773,14 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
 
       {/* 真实 A4 简历画布区 (支持 1~2 页自适应，整洁排版) */}
       <div
+        ref={scrollContainerRef}
+        data-preview-scroll-container="true"
         className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 flex justify-center items-start print:block print:p-0"
+        onScroll={() => {
+          if (activeDragRef.current) {
+            updateDropTarget(activeDragRef.current.clientY);
+          }
+        }}
         onClick={() => showTemplatePicker && setShowTemplatePicker(false)}
       >
         <div
@@ -475,38 +800,44 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
                 </p>
               </div>
               <div className="text-[11px] text-slate-400 print-hide">
-                点击任意模块可在左侧联动精修
+                点击任意模块可在左侧联动精修 · 拖动模块可调序
               </div>
             </div>
           ) : templateId === 'jakes-latex' ? (
             <div className="text-center pb-3 border-b border-slate-900 mb-5">
               <h1 className="text-xl sm:text-2xl font-bold text-slate-950 tracking-wide uppercase">
-                {targetTitle ? `${targetTitle} · 个人简历` : '个人求职简历'}
+                {targetTitle ? (targetTitle.includes('简历') ? targetTitle : `${targetTitle} · 个人简历`) : '个人求职简历'}
               </h1>
               <div className="text-[11px] text-slate-500 mt-1 print-hide">
-                Jake&apos;s Resume 经典单栏版式 · 支持 1~2 页 A4 · ATS 解析友好
+                Jake&apos;s Resume 经典单栏版式 · 支持 1~2 页 A4 · 拖动模块可调序
               </div>
             </div>
           ) : (
             <div className="text-center pb-3.5 border-b-2 border-slate-900 mb-5">
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                {targetTitle ? `${targetTitle} · 个人简历` : '个人求职简历'}
+                {targetTitle ? (targetTitle.includes('简历') ? targetTitle : `${targetTitle} · 个人简历`) : '个人求职简历'}
               </h1>
               <div className="flex items-center justify-center gap-2.5 text-[11px] text-slate-500 mt-1.5 print-hide">
                 <span className="bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-slate-700 font-semibold">
                   {currentTemplate.categoryLabel} · {currentTemplate.name}
                 </span>
-                <span>支持 1~2 页完整篇幅 · 点击模块可联动定位</span>
+                <span>支持 1~2 页完整篇幅 · 点击联动，拖动模块可调序</span>
               </div>
             </div>
           )}
 
           {/* 渲染内容 */}
-          {viewMode === 'refactored' && hasBlocks ? (
+          {showStructuredView ? (
             <div className="space-y-4">
               {blocks.map((block, idx) => {
-                const isRejected = block.status === 'rejected';
+                const isRejected = !editorMode && block.status === 'rejected';
                 const isActive = activeBlockIndex === idx;
+                const effectiveTargetIdx =
+                  dropTarget && dropTarget.index === idx
+                    ? computeTargetIndex(draggedIndex, idx, dropTarget.position)
+                    : null;
+                const showTopIndicator = effectiveTargetIdx !== null && dropTarget?.position === 'before';
+                const showBottomIndicator = effectiveTargetIdx !== null && dropTarget?.position === 'after';
 
                 return (
                   <React.Fragment key={block.id}>
@@ -525,15 +856,47 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
                       ref={el => {
                         blockRefs.current[idx] = el;
                       }}
-                      onClick={() => onSelectBlockIndex?.(idx)}
-                      className={`avoid-break transition-all cursor-pointer rounded-xl print:ring-0 print:bg-transparent print:p-0 print:mx-0 ${
-                        isActive
+                      data-block-index={idx}
+                      data-block-id={block.id}
+                      data-reorderable={canReorder ? 'true' : 'false'}
+                      onPointerDown={e => handleBlockPointerDown(e, idx)}
+                      onClick={() => {
+                        if (suppressClickRef.current) {
+                          suppressClickRef.current = false;
+                          return;
+                        }
+                        onSelectBlockIndex?.(idx);
+                      }}
+                      className={`group relative avoid-break transition-all rounded-xl print:ring-0 print:bg-transparent print:p-0 print:mx-0 print:border-0 ${
+                        canReorder ? 'cursor-grab active:cursor-grabbing select-none sm:select-auto' : 'cursor-pointer'
+                      } ${
+                        draggedIndex === idx
+                          ? 'opacity-40 scale-[0.99] border border-dashed border-indigo-400 p-3 -mx-3'
+                          : isActive
                           ? 'ring-2 ring-indigo-500/80 bg-indigo-50/20 p-3 -mx-3'
                           : 'hover:bg-slate-50/80 p-1.5 -mx-1.5'
                       }`}
                     >
+                      {showTopIndicator && (
+                        <div className="print-hide pointer-events-none absolute -top-2.5 left-0 right-0 z-20 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0"></span>
+                          <div className="flex-1 h-0.5 bg-indigo-600 rounded-full"></div>
+                          <span className="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-bold shadow-xs">
+                            放到此处
+                          </span>
+                        </div>
+                      )}
                       {renderSectionHeader(block, isActive, isRejected)}
                       {renderStructuredBlockBody(block, isRejected)}
+                      {showBottomIndicator && (
+                        <div className="print-hide pointer-events-none absolute -bottom-2.5 left-0 right-0 z-20 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0"></span>
+                          <div className="flex-1 h-0.5 bg-indigo-600 rounded-full"></div>
+                          <span className="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-bold shadow-xs">
+                            放到此处
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </React.Fragment>
                 );
@@ -549,13 +912,38 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
               ) : (
                 <div className="py-24 text-center text-slate-400">
                   <p className="text-sm font-bold text-slate-500">暂无简历内容</p>
-                  <p className="text-xs mt-1">请在左侧输入或载入预设开始体验</p>
+                  <p className="text-xs mt-1">
+                    {editorMode
+                      ? '请在左侧选择上传简历、填写表单或从标准空白模板起步'
+                      : '请在左侧输入或载入预设开始体验'}
+                  </p>
                 </div>
               )}
             </div>
           )}
         </div>
       </div>
+
+      {/* 拖拽时的轻量化浮动跟随胶囊（打印时自动隐藏） */}
+      {draggedIndex !== null && dragPointer !== null && blocks[draggedIndex] && (
+        <div
+          data-drag-floating-pill="true"
+          className="fixed z-50 pointer-events-none print-hide px-3 py-1.5 rounded-xl bg-slate-900/90 text-white shadow-xl border border-indigo-400/50 backdrop-blur-xs flex items-center gap-2 max-w-[260px]"
+          style={{
+            left: Math.min(
+              dragPointer.x + 14,
+              typeof window !== 'undefined' ? window.innerWidth - 270 : dragPointer.x + 14
+            ),
+            top: Math.max(12, dragPointer.y - 18),
+          }}
+        >
+          <GripVertical className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-bold truncate">正在拖动：{blocks[draggedIndex].title}</div>
+            <div className="text-[10px] text-indigo-200 truncate">滚轮或拖至上下边缘可滚动</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

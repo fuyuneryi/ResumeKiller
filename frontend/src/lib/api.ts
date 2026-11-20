@@ -105,6 +105,15 @@ export async function refineBlock(
   return res.json();
 }
 
+export async function upsertSession(session: ResumeSession): Promise<{ success: boolean; message?: string }> {
+  const res = await fetch(`${API_BASE}/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(session),
+  });
+  return res.json();
+}
+
 export async function saveSessionFinalized(
   session_id: string,
   version_name: string,

@@ -85,7 +85,7 @@ export function buildKnowledgePromptSection(knowledge: DomainKnowledge | null): 
 ${metrics}
 3. 业务团队当下最核心隐性痛点与考核暗线：
 ${painPoints}
-4. 行业标杆顶级 STAR 经历范例 (严禁原样抄袭，但请深度学习其'痛点-动作-量化结果'的组织架构与高信号行话质感)：
+4. 行业标杆高分简历经历范例 (严禁原样抄袭，请吸收其“问题场景-技术/业务举措-可感知成果”的隐性叙事节奏与专业表达质感，输出中严禁露出任何 STAR/框架字样)：
 ${examples}
 `.trim();
 }

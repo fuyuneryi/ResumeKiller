@@ -14,10 +14,11 @@ export async function exportToDocx(title: string, blocks: ResumeBlock[]): Promis
   );
 
   for (const block of blocks) {
-    if (block.status === 'rejected') continue;
-    const content = block.status === 'accepted' || block.status === 'modified'
-      ? block.refactored_text
-      : block.original_text;
+    const content =
+      block.status === 'rejected'
+        ? block.original_text
+        : block.refactored_text || block.original_text;
+    if (!content || !content.trim()) continue;
 
     // 模块小标题
     children.push(

@@ -62,8 +62,9 @@ export interface ParsedBlockStructure {
   bulletItems: Array<{ prefixTag?: string; text: string }>;
 }
 
-// 匹配日期区间，例如 2022.09 - 2024.06、2021.07-至今、2019 - 2023
-const DATE_RANGE_REGEX = /((?:19|20)\d{2}[./年\-]?\d{0,2}\s*(?:[\-~至—–]\s*(?:(?:19|20)\d{2}[./年\-]?\d{0,2}|至今|现在))?)/;
+// 匹配日期区间，例如 2022.09 - 2024.06、2021.07-至今、2018-2022
+const DATE_RANGE_REGEX =
+  /((?:19|20)\d{2}(?:[./年]\d{1,2}月?|-(?!\d{3})\d{1,2}(?!\d))?(?:\s*[-~至—–]\s*(?:(?:19|20)\d{2}(?:[./年]\d{1,2}月?|-(?!\d{3})\d{1,2}(?!\d))?|至今|现在))?)/;
 
 /**
  * 智能将任意模块文本拆解为结构化排版节点（彻底告别大段无格式纯文本）
@@ -119,7 +120,8 @@ export function parseBlockContent(block: ResumeBlock, useOriginal = false): Pars
   // 3. 识别首行是否为「公司/项目 | 角色 | 时间」元数据行
   if (
     lines.length > 0 &&
-    (block.type === 'project' ||
+    (block.type === 'work' ||
+      block.type === 'project' ||
       block.type === 'education' ||
       block.title.includes('经历') ||
       block.title.includes('项目') ||
@@ -150,15 +152,31 @@ export function parseBlockContent(block: ResumeBlock, useOriginal = false): Pars
       const dateStr = dateMatch ? dateMatch[1] : '';
       const withoutDate = firstLine
         .replace(DATE_RANGE_REGEX, '')
-        .replace(/[\[\]()（）]/g, ' ')
+        .replace(/[\[\]【】()（）]/g, ' ')
         .trim();
-      const subParts = withoutDate.split(/\s+/).filter(Boolean);
+      const subParts = withoutDate
+        .split(/\s+/)
+        .map(p => p.trim())
+        .filter(p => p && !/^[·•\-—–|/｜]+$/.test(p));
       result.headerMeta = {
         primary: subParts[0] || withoutDate,
         secondary: subParts.slice(1).join(' · '),
         date: dateStr,
       };
       lines = lines.slice(1);
+    } else if (
+      firstLine.length < 65 &&
+      /[·]/.test(firstLine) &&
+      !/^(?:[-•*]|\d+[.、])/.test(firstLine)
+    ) {
+      const dotParts = firstLine.split(/[·]/).map(p => p.trim()).filter(Boolean);
+      if (dotParts.length >= 2) {
+        result.headerMeta = {
+          primary: dotParts[0],
+          secondary: dotParts.slice(1).join(' · '),
+        };
+        lines = lines.slice(1);
+      }
     }
   }
 
@@ -168,10 +186,11 @@ export function parseBlockContent(block: ResumeBlock, useOriginal = false): Pars
     const cleanLine = line.replace(/^[-•*]\s*/, '');
     const techMatch = cleanLine.match(/^(?:技术栈|相关技术|核心技术|使用技术)[：:]\s*(.+)$/i);
     if (techMatch) {
-      result.techStack = techMatch[1]
+      const parsedTechs = techMatch[1]
         .split(/[,，、/|+]+/)
         .map(t => t.trim())
         .filter(Boolean);
+      result.techStack = Array.from(new Set([...(result.techStack || []), ...parsedTechs]));
     } else {
       remainingLines.push(line);
     }
@@ -201,6 +220,7 @@ export function parseBlockContent(block: ResumeBlock, useOriginal = false): Pars
   // 6. 解析每一条要点（提取前缀标签如 【架构设计】）
   result.bulletItems = lines.map(line => {
     const cleanedBullet = line
+      .replace(/^#{1,6}\s*/, '')
       .replace(/^[-•*]\s*/, '')
       .replace(/^\d+[.、]\s*/, '')
       .trim();

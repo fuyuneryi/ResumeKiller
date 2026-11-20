@@ -42,11 +42,27 @@ interface Step3RefactorProps {
   setActiveBlockIndex?: (idx: number) => void;
 }
 
-const QUICK_REFINE_PROMPTS = [
-  '精简字数更干练',
-  '补充量化数据指标',
-  '强化 JD 核心关键词',
-  '突出主导与架构能力',
+const QUICK_REFINE_PROMPTS: Array<{ label: string; instruction: string }> = [
+  {
+    label: '精简字数更干练',
+    instruction:
+      '请精简冗余措辞、压缩篇幅，保留核心技术栈、关键动作与真实价值表达，语言更干练利落。',
+  },
+  {
+    label: '强化成果与价值表达',
+    instruction:
+      '请结合目标岗位重难点，基于原文事实进一步突出可感知的业务价值、技术成果或稳定性提升，严禁凭空捏造不存在的百分比数据。',
+  },
+  {
+    label: '强化 JD 核心关键词',
+    instruction:
+      '在不虚构经历的前提下，自然融入目标岗位 JD 看重的技术术语与工程规范关键词，提升岗位匹配度。',
+  },
+  {
+    label: '梳理背景与行动逻辑',
+    instruction:
+      '请按「业务场景/难点 -> 核心技术动作 -> 实际结果或价值」的自然脉络重组润色每条要点，使用具体技术/业务模块短标签或强动词开头；严禁在正文或标题中出现 S、T、A、R、S（背景）、Situation、Task、Action、Result 等方法论标签。',
+  },
 ];
 
 export const Step3Refactor: React.FC<Step3RefactorProps> = ({
@@ -175,19 +191,31 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
     triggerToast(`↺ 已恢复「${activeBlock.title}」至微调前内容`);
   };
 
-  // 撤回某次 AI 对话修改
-  const handleRevertAiChange = (blockId: string, previousText: string) => {
+  // 撤回某次 AI 对话修改（同步恢复文本并回滚对应轮次对话）
+  const handleRevertAiChange = (blockId: string, assistantMsgId: string, previousText: string) => {
+    if (refiningLoading) return;
     setBlocks(prev =>
       prev.map(b =>
         b.id === blockId
           ? {
               ...b,
               refactored_text: previousText,
-              status: 'modified',
+              status: previousText === b.original_text ? 'accepted' : 'modified',
             }
           : b
       )
     );
+    setRefineChatsByBlock(prev => {
+      const list = prev[blockId] || [];
+      const targetIdx = list.findIndex(m => m.id === assistantMsgId);
+      if (targetIdx === -1) return prev;
+      const cutIdx =
+        targetIdx > 0 && list[targetIdx - 1]?.role === 'user' ? targetIdx - 1 : targetIdx;
+      return {
+        ...prev,
+        [blockId]: list.slice(0, cutIdx),
+      };
+    });
     onMarkUnsaved?.();
     triggerToast('↩ 已撤回该次 AI 改写，恢复修改前文本');
   };
@@ -282,9 +310,14 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
   };
 
   // 执行 AI 对话微调：基于上方手动编辑区当前最新文本 + 本模块多轮对话上下文
-  const handleExecuteRefine = async (block: ResumeBlock, overrideInstruction?: string) => {
+  const handleExecuteRefine = async (
+    block: ResumeBlock,
+    overrideInstruction?: string,
+    displayLabel?: string
+  ) => {
     const finalInstruction = (overrideInstruction ?? instruction).trim();
     if (!finalInstruction || refiningLoading) return;
+    const shownLabel = (displayLabel ?? finalInstruction).trim();
 
     if (!providerConfig?.apiKey) {
       alert('请先在右上角「模型配置」中填写并保存 API Key 后再使用 AI 对话改造');
@@ -307,7 +340,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
     const userMsgItem: RefineChatItem = {
       id: `u_${Date.now()}`,
       role: 'user',
-      content: finalInstruction,
+      content: shownLabel,
     };
 
     setRefineChatsByBlock(prev => ({
@@ -336,7 +369,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
         const assistantMsgItem: RefineChatItem = {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          content: `已按「${finalInstruction}」完成改造，并同步至上方编辑框与右侧预览。`,
+          content: `已按「${shownLabel}」完成改造，并同步至上方编辑框与右侧预览。`,
           previousText: currentText,
         };
 
@@ -351,7 +384,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
               return {
                 ...b,
                 refactored_text: res.refined_text!,
-                change_rationale: `AI 对话微调: "${finalInstruction}"`,
+                change_rationale: `AI 对话微调: "${shownLabel}"`,
                 status: 'modified',
               };
             }
@@ -764,23 +797,9 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
                   )}
                 </div>
 
-                {/* 对话历史流 或 4个一键快捷指令胶囊 */}
-                {currentChats.length === 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {QUICK_REFINE_PROMPTS.map(prompt => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        disabled={refiningLoading}
-                        onClick={() => handleExecuteRefine(activeBlock, prompt)}
-                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100/70 text-indigo-700 border border-indigo-200/80 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        + {prompt}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="max-h-36 overflow-y-auto space-y-2 pr-1">
+                {/* 对话历史流 */}
+                {currentChats.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto space-y-2 pr-1">
                     {currentChats.map(msg => (
                       <div
                         key={msg.id}
@@ -797,8 +816,11 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
                           {msg.role === 'assistant' && msg.previousText !== undefined && (
                             <button
                               type="button"
-                              onClick={() => handleRevertAiChange(activeBlock.id, msg.previousText!)}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-800 text-[10px] font-semibold flex items-center gap-0.5 shrink-0 cursor-pointer"
+                              disabled={refiningLoading}
+                              onClick={() =>
+                                handleRevertAiChange(activeBlock.id, msg.id, msg.previousText!)
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-800 text-[10px] font-semibold flex items-center gap-0.5 shrink-0 cursor-pointer disabled:opacity-40"
                               title="撤回此轮 AI 修改，恢复上一版文本"
                             >
                               <Undo2 className="w-2.5 h-2.5" />
@@ -811,6 +833,21 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
                     <div ref={chatBottomRef} />
                   </div>
                 )}
+
+                {/* 4个一键快捷指令胶囊（随时保持可见，支持连续一键微调） */}
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_REFINE_PROMPTS.map(prompt => (
+                    <button
+                      key={prompt.label}
+                      type="button"
+                      disabled={refiningLoading}
+                      onClick={() => handleExecuteRefine(activeBlock, prompt.instruction, prompt.label)}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100/70 text-indigo-700 border border-indigo-200/80 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      + {prompt.label}
+                    </button>
+                  ))}
+                </div>
 
                 {/* 对话指令输入栏 */}
                 <div className="flex items-end gap-2">

@@ -16,7 +16,7 @@ export interface DiagnosisResult {
   matched_domain?: string;
 }
 
-export type BlockType = 'summary' | 'skills' | 'project' | 'education' | 'other';
+export type BlockType = 'summary' | 'skills' | 'work' | 'project' | 'education' | 'other';
 
 export interface ResumeBlock {
   id: string;

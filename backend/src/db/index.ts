@@ -74,7 +74,7 @@ export async function saveSession(session: ResumeSession): Promise<void> {
       session.diagnosis_json,
       session.blocks_json || null,
       session.final_markdown || null,
-      session.is_saved ? 1 : 0,
+      session.is_saved === undefined ? null : session.is_saved ? 1 : 0,
       session.saved_at || null,
       session.version_name || null,
     ],
