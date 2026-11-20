@@ -9,7 +9,13 @@ router.post('/ping', async (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
     const config: ProviderConfig = req.body.provider_config;
-    if (!config || !config.apiKey) {
+    if (!config) {
+      return res.status(400).json({ success: false, message: '请提供模型配置信息' });
+    }
+    if (!config.baseUrl || !config.baseUrl.trim()) {
+      return res.status(400).json({ success: false, message: '请先配置有效的 Base URL (接口地址)' });
+    }
+    if (!config.apiKey || !config.apiKey.trim()) {
       return res.status(400).json({ success: false, message: '请提供有效的 API Key' });
     }
 
@@ -78,8 +84,14 @@ router.post('/ping', async (req: Request, res: Response) => {
 router.post('/fetch-models', async (req: Request, res: Response) => {
   try {
     const config: ProviderConfig = req.body.provider_config;
-    if (!config || !config.apiKey) {
-      return res.status(400).json({ success: false, message: '请先填写 API Key' });
+    if (!config) {
+      return res.status(400).json({ success: false, message: '请提供模型配置信息' });
+    }
+    if (!config.baseUrl || !config.baseUrl.trim()) {
+      return res.status(400).json({ success: false, message: '请先配置有效的 Base URL (接口地址)' });
+    }
+    if (!config.apiKey || !config.apiKey.trim()) {
+      return res.status(400).json({ success: false, message: '请先填写有效的 API Key' });
     }
 
     const { client } = getLlmClient(config);
