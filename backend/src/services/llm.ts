@@ -1,7 +1,58 @@
 import OpenAI from 'openai';
 import { ProviderConfig } from '../types';
 
-export function getLlmClient(config: ProviderConfig): { client: OpenAI; model: string } {
+export interface ConfigValidationResult {
+  valid: boolean;
+  message?: string;
+  errorCode?: string;
+  errorType?: 'config' | 'auth' | 'network' | 'quota' | 'timeout' | 'system';
+}
+
+/**
+ * 严格校验模型配置
+ */
+export function validateProviderConfig(config?: ProviderConfig | null): ConfigValidationResult {
+  if (!config) {
+    return {
+      valid: false,
+      message: '请先在右上角「模型配置」中配置并保存大模型接口信息',
+      errorCode: 'MODEL_CONFIG_MISSING',
+      errorType: 'config',
+    };
+  }
+
+  const apiKey = config.apiKey?.trim();
+  if (!apiKey) {
+    return {
+      valid: false,
+      message: '未检测到 API Key，请先在右上角「模型配置」中填写并保存您的 Key',
+      errorCode: 'API_KEY_MISSING',
+      errorType: 'config',
+    };
+  }
+
+  const baseUrl = config.baseUrl?.trim();
+  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
+    return {
+      valid: false,
+      message: 'Base URL (接口地址) 格式不正确，必须以 http:// 或 https:// 开头',
+      errorCode: 'BASE_URL_INVALID',
+      errorType: 'config',
+    };
+  }
+
+  return { valid: true };
+}
+
+export interface ClientOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export function getLlmClient(
+  config: ProviderConfig,
+  options?: ClientOptions
+): { client: OpenAI; model: string; baseURL: string } {
   let baseURL = config.baseUrl?.trim();
   let defaultModel = config.modelName?.trim();
 
@@ -41,9 +92,135 @@ export function getLlmClient(config: ProviderConfig): { client: OpenAI; model: s
   const client = new OpenAI({
     apiKey: config.apiKey?.trim() || '',
     baseURL: baseURL,
+    timeout: options?.timeoutMs ?? 45000, // 默认 45 秒快速超时，避免长假死
+    maxRetries: options?.maxRetries ?? 0, // 默认不重试，失败立即返回状态
   });
 
-  return { client, model: defaultModel };
+  return { client, model: defaultModel, baseURL };
+}
+
+/**
+ * 统一格式化大模型报错，为前端提供明确的错误原因与状态码
+ */
+export function formatLlmError(
+  err: any,
+  context?: { model?: string; baseUrl?: string }
+): {
+  statusCode: number;
+  message: string;
+  errorCode: string;
+  errorType: 'auth' | 'network' | 'quota' | 'timeout' | 'model' | 'system';
+} {
+  const errMsg = String(err?.message || err || '');
+  const status = Number(err?.status || err?.statusCode || 0);
+
+  // 1. 认证鉴权失败 (401)
+  if (
+    status === 401 ||
+    err?.name === 'AuthenticationError' ||
+    errMsg.includes('401') ||
+    errMsg.includes('Incorrect API key') ||
+    errMsg.includes('Invalid API key')
+  ) {
+    return {
+      statusCode: 401,
+      message: 'API Key 无效、已失效或未授权 (401)，请检查「模型配置」中的 Key 是否准确。',
+      errorCode: 'AUTH_FAILED',
+      errorType: 'auth',
+    };
+  }
+
+  // 2. 额度耗尽 / 频率限制 (429)
+  if (status === 429 || err?.name === 'RateLimitError' || errMsg.includes('429')) {
+    if (
+      errMsg.toLowerCase().includes('quota') ||
+      errMsg.toLowerCase().includes('insufficient') ||
+      errMsg.includes('余额不足') ||
+      errMsg.includes('额度不足')
+    ) {
+      return {
+        statusCode: 429,
+        message: '模型账户余额不足或额度已耗尽 (429)，请前往服务商充值或更换 API Key。',
+        errorCode: 'QUOTA_EXHAUSTED',
+        errorType: 'quota',
+      };
+    }
+    return {
+      statusCode: 429,
+      message: '请求过于频繁，触发服务商并发或速率限制 (429)，请稍候片刻再试。',
+      errorCode: 'RATE_LIMIT',
+      errorType: 'quota',
+    };
+  }
+
+  // 3. 模型不存在 / 端点不存在 (404)
+  if (status === 404 || err?.name === 'NotFoundError' || errMsg.includes('404')) {
+    if (context?.model && (errMsg.includes('model') || errMsg.includes('does not exist') || errMsg.includes('not found'))) {
+      return {
+        statusCode: 404,
+        message: `模型「${context.model}」在该服务商不存在或不可用 (404)，请在设置中切换模型或点击【在线拉取模型】选择。`,
+        errorCode: 'MODEL_NOT_FOUND',
+        errorType: 'model',
+      };
+    }
+    return {
+      statusCode: 404,
+      message: 'Base URL 接口地址无法找到对应端点 (404)，请检查是否缺少 /v1 路径后缀。',
+      errorCode: 'ENDPOINT_NOT_FOUND',
+      errorType: 'network',
+    };
+  }
+
+  // 4. 超时 (APIConnectionTimeoutError / ETIMEDOUT)
+  if (
+    err?.name === 'APIConnectionTimeoutError' ||
+    errMsg.includes('timeout') ||
+    errMsg.includes('ETIMEDOUT') ||
+    errMsg.includes('timed out')
+  ) {
+    return {
+      statusCode: 504,
+      message: '模型接口请求超时！服务商响应过慢或网络连接缓慢，请稍后重试或更换更快的模型。',
+      errorCode: 'REQUEST_TIMEOUT',
+      errorType: 'timeout',
+    };
+  }
+
+  // 5. 网络不可达 / 连接被拒绝 (ECONNREFUSED / ENOTFOUND / APIConnectionError / Connection error)
+  if (
+    err?.name === 'APIConnectionError' ||
+    errMsg.toLowerCase().includes('connection error') ||
+    errMsg.includes('ECONNREFUSED') ||
+    errMsg.includes('ENOTFOUND') ||
+    errMsg.includes('Failed to fetch') ||
+    errMsg.includes('fetch failed')
+  ) {
+    const target = context?.baseUrl ? ` (${context.baseUrl})` : '';
+    return {
+      statusCode: 502,
+      message: `无法连接至模型接口服务器${target}，请检查 Base URL 是否正确、网络及代理是否通畅。`,
+      errorCode: 'NETWORK_UNREACHABLE',
+      errorType: 'network',
+    };
+  }
+
+  // 6. 接口返回 HTML (常见于自建网关配错路径)
+  if (errMsg.includes('<!doctype') || errMsg.includes('<html')) {
+    return {
+      statusCode: 502,
+      message: '接口地址返回了 Web 控制台网页 (HTML) 而非 API 响应，请检查 Base URL 是否正确配置 /v1 路径。',
+      errorCode: 'INVALID_API_RESPONSE',
+      errorType: 'network',
+    };
+  }
+
+  // 7. 通用未知错误
+  return {
+    statusCode: status >= 400 && status < 600 ? status : 500,
+    message: `模型调用异常: ${errMsg || '未知错误'}`,
+    errorCode: 'LLM_CALL_FAILED',
+    errorType: 'system',
+  };
 }
 
 export function safeExtractJson<T = any>(rawText: string): T {

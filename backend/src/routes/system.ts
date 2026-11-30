@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getLlmClient } from '../services/llm';
+import { getLlmClient, validateProviderConfig, formatLlmError } from '../services/llm';
 import { PROMPTS } from '../services/prompts';
 import { ProviderConfig } from '../types';
 
@@ -7,19 +7,22 @@ const router = Router();
 
 router.post('/ping', async (req: Request, res: Response) => {
   const startTime = Date.now();
+  let llmCtx = { model: '', baseUrl: '' };
   try {
     const config: ProviderConfig = req.body.provider_config;
-    if (!config) {
-      return res.status(400).json({ success: false, message: '请提供模型配置信息' });
-    }
-    if (!config.baseUrl || !config.baseUrl.trim()) {
-      return res.status(400).json({ success: false, message: '请先配置有效的 Base URL (接口地址)' });
-    }
-    if (!config.apiKey || !config.apiKey.trim()) {
-      return res.status(400).json({ success: false, message: '请提供有效的 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        latency_ms: Date.now() - startTime,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
-    const { client, model } = getLlmClient(config);
+    const { client, model, baseURL } = getLlmClient(config, { timeoutMs: 10000 });
+    llmCtx = { model, baseUrl: baseURL };
     const { system, user, recommendedConfig } = PROMPTS.systemPing;
 
     let response: any;
@@ -54,12 +57,13 @@ router.post('/ping', async (req: Request, res: Response) => {
       const respStr = typeof response === 'string' ? response : JSON.stringify(response);
       let errorMsg = `模型端未返回有效的 choices 节点`;
       if (respStr.includes('<!doctype') || respStr.includes('<html')) {
-        errorMsg = '接口地址返回了 Web 管理控制台网页(HTML)，说明 Base URL 缺少 /v1 路径！系统已自动为您补全 /v1，请重试';
+        errorMsg = '接口地址返回了 Web 管理控制台网页(HTML)，说明 Base URL 缺少 /v1 路径！请检查配置';
       }
-      return res.status(500).json({
+      return res.status(502).json({
         success: false,
         latency_ms: latencyMs,
         message: `${errorMsg} (原始响应: ${respStr.slice(0, 150)}...)`,
+        error_code: 'INVALID_API_RESPONSE',
       });
     }
 
@@ -72,29 +76,34 @@ router.post('/ping', async (req: Request, res: Response) => {
   } catch (err: any) {
     const latencyMs = Date.now() - startTime;
     console.error('[Ping Error]:', err);
-    return res.status(500).json({
+    const formatted = formatLlmError(err, llmCtx);
+    return res.status(formatted.statusCode).json({
       success: false,
       latency_ms: latencyMs,
-      message: err.message || '模型连接失败，请检查配置',
+      message: formatted.message,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
     });
   }
 });
 
 // 动态根据 URL 和 Key 获取支持的模型列表
 router.post('/fetch-models', async (req: Request, res: Response) => {
+  let llmCtx = { model: '', baseUrl: '' };
   try {
     const config: ProviderConfig = req.body.provider_config;
-    if (!config) {
-      return res.status(400).json({ success: false, message: '请提供模型配置信息' });
-    }
-    if (!config.baseUrl || !config.baseUrl.trim()) {
-      return res.status(400).json({ success: false, message: '请先配置有效的 Base URL (接口地址)' });
-    }
-    if (!config.apiKey || !config.apiKey.trim()) {
-      return res.status(400).json({ success: false, message: '请先填写有效的 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
-    const { client } = getLlmClient(config);
+    const { client, baseURL } = getLlmClient(config, { timeoutMs: 15000 });
+    llmCtx = { model: 'models.list', baseUrl: baseURL };
 
     // 调用 OpenAI 兼容标准的 models.list()
     const response = await client.models.list();
@@ -130,7 +139,7 @@ router.post('/fetch-models', async (req: Request, res: Response) => {
     if (sortedModels.length === 0) {
       return res.json({
         success: false,
-        message: '接口未返回任何可用模型，请手动输入模型名称',
+        message: '接口未返回任何可用模型，您可在下方手动输入模型名称',
         models: [],
       });
     }
@@ -142,9 +151,12 @@ router.post('/fetch-models', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.warn('[Fetch Models Error]:', err.message);
+    const formatted = formatLlmError(err, llmCtx);
     return res.json({
       success: false,
-      message: err.message || '获取模型列表失败，该端点可能未开放 /models 接口权限',
+      message: `获取模型列表失败: ${formatted.message}`,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
       models: [],
     });
   }

@@ -15,10 +15,14 @@ import {
   FileText,
   Undo2,
   MessageSquare,
+  Merge,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
 import { ResumeBlock, ProviderConfig } from '../types';
 import { DiffViewer } from '../components/DiffViewer';
-import { refineBlock, RefineChatMessage } from '../lib/api';
+import { refineBlock, RefineChatMessage, isConfigValid } from '../lib/api';
+import { MergeBlocksModal } from '../components/MergeBlocksModal';
 
 interface RefineChatItem {
   id: string;
@@ -40,6 +44,7 @@ interface Step3RefactorProps {
   onMarkUnsaved?: () => void;
   activeBlockIndex?: number;
   setActiveBlockIndex?: (idx: number) => void;
+  onOpenSettings?: () => void;
 }
 
 const QUICK_REFINE_PROMPTS: Array<{ label: string; instruction: string }> = [
@@ -78,6 +83,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
   onMarkUnsaved,
   activeBlockIndex: externalIndex,
   setActiveBlockIndex: setExternalIndex,
+  onOpenSettings,
 }) => {
   const [internalIndex, setInternalIndex] = useState<number>(0);
   const currentIndex = externalIndex !== undefined ? externalIndex : internalIndex;
@@ -105,6 +111,36 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
   const [preEditSnapshots, setPreEditSnapshots] = useState<Record<string, string>>({});
   const [refineChatsByBlock, setRefineChatsByBlock] = useState<Record<string, RefineChatItem[]>>({});
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
+
+  // 模块多选合并与迭代管理
+  const [isMergeMode, setIsMergeMode] = useState<boolean>(false);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [showMergeModal, setShowMergeModal] = useState<boolean>(false);
+
+  const handleToggleSelectBlock = (id: string) => {
+    setSelectedBlockIds(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleConfirmMerge = (mergedBlock: ResumeBlock, sourceBlockIds: string[]) => {
+    const firstIndex = blocks.findIndex(b => sourceBlockIds.includes(b.id));
+    const insertAt = firstIndex >= 0 ? firstIndex : 0;
+
+    const remaining = blocks.filter(b => !sourceBlockIds.includes(b.id));
+    const nextBlocks = [
+      ...remaining.slice(0, insertAt),
+      mergedBlock,
+      ...remaining.slice(insertAt),
+    ];
+
+    setBlocks(nextBlocks);
+    setCurrentIndex(insertAt);
+    setSelectedBlockIds([]);
+    setIsMergeMode(false);
+    onMarkUnsaved?.();
+    triggerToast(`✨ 已成功将 ${sourceBlockIds.length} 个模块合并为「${mergedBlock.title}」！`);
+  };
 
   // 当 blocks 列表变化时，确保索引合法
   useEffect(() => {
@@ -319,8 +355,10 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
     if (!finalInstruction || refiningLoading) return;
     const shownLabel = (displayLabel ?? finalInstruction).trim();
 
-    if (!providerConfig?.apiKey) {
-      alert('请先在右上角「模型配置」中填写并保存 API Key 后再使用 AI 对话改造');
+    const check = isConfigValid(providerConfig);
+    if (!check.valid) {
+      alert(`${check.message}，配置完成后方可发起 AI 对话改造。`);
+      onOpenSettings?.();
       return;
     }
 
@@ -404,6 +442,14 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
           ...prev,
           [block.id]: [...(prev[block.id] || []), errMsgItem],
         }));
+        if (
+          res.error_code === 'AUTH_FAILED' ||
+          res.error_code === 'API_KEY_MISSING' ||
+          res.error_code === 'BASE_URL_INVALID' ||
+          res.error_code === 'MODEL_NOT_FOUND'
+        ) {
+          setTimeout(() => onOpenSettings?.(), 500);
+        }
       }
     } catch (err: any) {
       const errMsgItem: RefineChatItem = {
@@ -535,51 +581,121 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
         </div>
       )}
 
-      {/* 2. 分模块线性步骤导航条 (Stepper Pills) */}
+      {/* 2. 分模块线性步骤导航条 (Stepper Pills) + 合并模块入口 */}
       {blocks.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
-          {blocks.map((b, idx) => {
-            const isCurrent = idx === currentIndex;
-            const isAcc = b.status === 'accepted' || b.status === 'modified';
-            const isRej = b.status === 'rejected';
+        <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto flex-1 min-w-0">
+            {blocks.map((b, idx) => {
+              const isCurrent = idx === currentIndex;
+              const isAcc = b.status === 'accepted' || b.status === 'modified';
+              const isRej = b.status === 'rejected';
+              const isSelected = selectedBlockIds.includes(b.id);
 
-            return (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => {
-                  setCurrentIndex(idx);
-                  setIsRefining(false);
-                  setShowDiffInEdit(false);
-                  setAllCompletedBanner(false);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 cursor-pointer ${
-                  isCurrent
-                    ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
-                    : isAcc
-                    ? 'bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70 font-medium'
-                    : isRej
-                    ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <span
-                  className={`text-[10px] font-mono px-1 rounded ${
-                    isCurrent
-                      ? 'bg-white/20 text-white'
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    if (isMergeMode) {
+                      handleToggleSelectBlock(b.id);
+                    } else {
+                      setCurrentIndex(idx);
+                      setIsRefining(false);
+                      setShowDiffInEdit(false);
+                      setAllCompletedBanner(false);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 cursor-pointer ${
+                    isMergeMode
+                      ? isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
+                        : 'bg-indigo-50/60 text-indigo-900 border-indigo-200 hover:bg-indigo-100 font-medium'
+                      : isCurrent
+                      ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
                       : isAcc
-                      ? 'bg-emerald-200/70 text-emerald-900'
-                      : 'bg-slate-200 text-slate-600'
+                      ? 'bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70 font-medium'
+                      : isRej
+                      ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  0{idx + 1}
-                </span>
-                <span>{b.title}</span>
-                {isAcc && !isCurrent && <Check className="w-3 h-3 text-emerald-600 shrink-0" />}
-                {isRej && !isCurrent && <RotateCcw className="w-3 h-3 text-slate-400 shrink-0" />}
+                  {isMergeMode ? (
+                    isSelected ? (
+                      <CheckSquare className="w-3.5 h-3.5 text-white" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-indigo-400" />
+                    )
+                  ) : (
+                    <span
+                      className={`text-[10px] font-mono px-1 rounded ${
+                        isCurrent
+                          ? 'bg-white/20 text-white'
+                          : isAcc
+                          ? 'bg-emerald-200/70 text-emerald-900'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      0{idx + 1}
+                    </span>
+                  )}
+                  <span>{b.title}</span>
+                  {!isMergeMode && isAcc && !isCurrent && <Check className="w-3 h-3 text-emerald-600 shrink-0" />}
+                  {!isMergeMode && isRej && !isCurrent && <RotateCcw className="w-3 h-3 text-slate-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 模块合并操作入口 */}
+          {blocks.length >= 2 && (
+            isMergeMode ? (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedBlockIds.length < 2) {
+                      alert('请至少勾选 2 个需要合并的模块！');
+                      return;
+                    }
+                    setShowMergeModal(true);
+                  }}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                    selectedBlockIds.length >= 2
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs animate-pulse'
+                      : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                  }`}
+                  title={selectedBlockIds.length >= 2 ? '开始合并选中的模块' : '请勾选至少 2 个模块'}
+                >
+                  <Merge className="w-3.5 h-3.5" />
+                  <span>合并选中 ({selectedBlockIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMergeMode(false);
+                    setSelectedBlockIds([]);
+                  }}
+                  className="h-8 px-2 rounded-lg text-xs text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+                >
+                  退出
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMergeMode(true);
+                  setSelectedBlockIds([]);
+                  triggerToast('💡 已开启模块多选模式，请点击勾选 2 个或多个模块进行合并');
+                }}
+                className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-indigo-600 border border-indigo-200 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shadow-2xs shrink-0"
+                title="选择多个模块合并为一个综合模块（针对旧经历向新岗位迭代）"
+              >
+                <Merge className="w-3.5 h-3.5 text-indigo-600" />
+                <span>合并模块</span>
               </button>
-            );
-          })}
+            )
+          )}
         </div>
       )}
 
@@ -933,6 +1049,16 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
       >
         ← 返回匹配分析报告
       </button>
+
+      {/* 模块合并与迭代提炼弹窗 */}
+      <MergeBlocksModal
+        isOpen={showMergeModal}
+        onClose={() => setShowMergeModal(false)}
+        selectedBlocks={blocks.filter(b => selectedBlockIds.includes(b.id))}
+        targetTitle={targetTitle}
+        providerConfig={providerConfig}
+        onConfirmMerge={handleConfirmMerge}
+      />
     </div>
   );
 };

@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Upload, Shield, Sparkles, AlertCircle, Loader2, Target, ArrowRight, Camera, Check, FilePlus2, Eraser, ClipboardList } from 'lucide-react';
 import { DEMO_PRESETS } from '../lib/presets';
 import { desensitizeResume } from '../lib/desensitize';
-import { parseResumeFile, parseJdImage } from '../lib/api';
+import { parseResumeFile, parseJdImage, isConfigValid } from '../lib/api';
 import { ProviderConfig } from '../types';
 import { ResumeFormModal } from '../components/ResumeFormModal';
 
@@ -68,8 +68,9 @@ export const Step1Input: React.FC<Step1InputProps> = ({
 
   // 处理截图图片解析 (支持文件选择与直接 Ctrl+V 粘贴)
   const processJdImageFile = async (file: File | Blob) => {
-    if (!providerConfig.apiKey) {
-      alert('请先配置并验证模型 API Key');
+    const check = isConfigValid(providerConfig);
+    if (!check.valid) {
+      alert(`${check.message}，配置完成后方可使用图片提取岗位需求。`);
       onOpenSettings();
       return;
     }
@@ -87,6 +88,13 @@ export const Step1Input: React.FC<Step1InputProps> = ({
         setTimeout(() => setImageSuccessHint(null), 3000);
       } else {
         setImageError(res.message || '截图识别失败');
+        if (
+          res.error_code === 'AUTH_FAILED' ||
+          res.error_code === 'API_KEY_MISSING' ||
+          res.error_code === 'BASE_URL_INVALID'
+        ) {
+          onOpenSettings();
+        }
       }
     } catch (err: any) {
       setImageError(err.message || '请求超时或网络异常');

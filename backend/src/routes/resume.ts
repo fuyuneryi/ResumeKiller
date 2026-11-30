@@ -3,7 +3,7 @@ import multer from 'multer';
 import pdfParse from 'pdf-parse';
 import mammoth from 'mammoth';
 import { randomUUID } from 'crypto';
-import { getLlmClient, safeExtractJson } from '../services/llm';
+import { getLlmClient, safeExtractJson, validateProviderConfig, formatLlmError } from '../services/llm';
 import { PROMPTS } from '../services/prompts';
 import { sanitizeResumeBlockText } from '../services/outputSanitizer';
 import { getSessionById, saveSession } from '../db';
@@ -66,11 +66,18 @@ router.post('/parse-jd-image', upload.single('image'), async (req: Request, res:
       config = req.body.provider_config;
     }
 
-    if (!config || !config.apiKey) {
-      return res.status(400).json({ success: false, message: '请先在右上角配置并验证模型 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
-    const { client, model } = getLlmClient(config);
+    const { client, model, baseURL } = getLlmClient(config, { timeoutMs: 35000 });
+    const llmCtx = { model, baseUrl: baseURL };
 
     const mimeType = file.mimetype || 'image/png';
     const base64Image = `data:${mimeType};base64,${file.buffer.toString('base64')}`;
@@ -112,14 +119,21 @@ router.post('/parse-jd-image', upload.single('image'), async (req: Request, res:
     console.error('[Parse JD Image Error]:', err);
     let msg = err.message || '截图识别失败';
     if (msg.includes('support') || msg.includes('vision') || msg.includes('image') || msg.includes('400')) {
-      msg = `当前模型可能不支持图片视觉识别。您可以：1. 在设置中更换为支持 Vision 的模型（如 glm-4v / gpt-4o 等）；2. 或使用微信/电脑截图软件自带的【提取文字】直接粘贴。`;
+      msg = `当前模型可能不支持图片视觉识别。建议：1. 在右上角「模型配置」中更换为支持 Vision 的模型（如 glm-4v / gpt-4o 等）；2. 或使用微信/系统自带截图提取文字直接粘贴。`;
     }
-    return res.status(500).json({ success: false, message: msg });
+    const formatted = formatLlmError(err);
+    return res.status(formatted.statusCode).json({
+      success: false,
+      message: msg.includes('不支持图片') ? msg : formatted.message,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
+    });
   }
 });
 
 // 2. 靶向体检与硬伤预警诊断 (Step 2)
 router.post('/analyze', async (req: Request, res: Response) => {
+  let llmCtx = { model: '', baseUrl: '' };
   try {
     const { jd_text, resume_text, provider_config } = req.body;
     if (!jd_text || !resume_text) {
@@ -127,11 +141,18 @@ router.post('/analyze', async (req: Request, res: Response) => {
     }
 
     const config: ProviderConfig = provider_config;
-    if (!config || !config.apiKey) {
-      return res.status(400).json({ success: false, message: '请配置模型 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
-    const { client, model } = getLlmClient(config);
+    const { client, model, baseURL } = getLlmClient(config, { timeoutMs: 45000 });
+    llmCtx = { model, baseUrl: baseURL };
     const { system, userTemplate, recommendedConfig } = PROMPTS.analyzeAndDiagnose;
 
     // 匹配开源领域知识库
@@ -185,17 +206,31 @@ router.post('/analyze', async (req: Request, res: Response) => {
       ...diagnosisResult,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: `靶向体检失败: ${err.message}` });
+    console.error('[Analyze LLM Error]:', err);
+    const formatted = formatLlmError(err, llmCtx);
+    return res.status(formatted.statusCode).json({
+      success: false,
+      message: `靶向体检失败: ${formatted.message}`,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
+    });
   }
 });
 
 // 3. 结构化 Block 靶向重构 (Step 3)
 router.post('/refactor', async (req: Request, res: Response) => {
+  let llmCtx = { model: '', baseUrl: '' };
   try {
     const { session_id, jd_text, resume_text, provider_config } = req.body;
     const config: ProviderConfig = provider_config;
-    if (!config || !config.apiKey) {
-      return res.status(400).json({ success: false, message: '请配置模型 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
     let targetJd = jd_text;
@@ -214,7 +249,8 @@ router.post('/refactor', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: '无法获取有效的 JD 或简历文本' });
     }
 
-    const { client, model } = getLlmClient(config);
+    const { client, model, baseURL } = getLlmClient(config, { timeoutMs: 50000 });
+    llmCtx = { model, baseUrl: baseURL };
     const { system, userTemplate, recommendedConfig } = PROMPTS.refactorBlocks;
 
     // 匹配开源领域知识库
@@ -371,12 +407,20 @@ router.post('/refactor', async (req: Request, res: Response) => {
       blocks,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: `简历结构化重构失败: ${err.message}` });
+    console.error('[Refactor LLM Error]:', err);
+    const formatted = formatLlmError(err, llmCtx);
+    return res.status(formatted.statusCode).json({
+      success: false,
+      message: `简历结构化重构失败: ${formatted.message}`,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
+    });
   }
 });
 
 // 4. 局部单个 Block 微调 (Step 3 Human-in-the-loop，支持多轮对话与大 Token 防截断)
 router.post('/refine-block', async (req: Request, res: Response) => {
+  let llmCtx = { model: '', baseUrl: '' };
   try {
     const {
       block_id,
@@ -392,11 +436,18 @@ router.post('/refine-block', async (req: Request, res: Response) => {
     }
 
     const config: ProviderConfig = provider_config;
-    if (!config || !config.apiKey) {
-      return res.status(400).json({ success: false, message: '请配置模型 API Key' });
+    const validation = validateProviderConfig(config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
     }
 
-    const { client, model } = getLlmClient(config);
+    const { client, model, baseURL } = getLlmClient(config, { timeoutMs: 30000 });
+    llmCtx = { model, baseUrl: baseURL };
     const { system, userTemplate, recommendedConfig } = PROMPTS.refineSingleBlock;
 
     const userMessage = userTemplate(
@@ -466,7 +517,139 @@ router.post('/refine-block', async (req: Request, res: Response) => {
       refined_text: refinedText,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: `局部微调失败: ${err.message}` });
+    console.error('[RefineBlock LLM Error]:', err);
+    const formatted = formatLlmError(err, llmCtx);
+    return res.status(formatted.statusCode).json({
+      success: false,
+      message: `局部微调失败: ${formatted.message}`,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
+    });
+  }
+});
+
+// 5. 整体调整简历模块合并 (多模块批量融合与旧简历迭代提炼)
+router.post('/merge-blocks', async (req: Request, res: Response) => {
+  let llmCtx = { model: '', baseUrl: '' };
+  try {
+    const {
+      blocks,
+      target_title = '',
+      merge_instructions = '',
+      merged_block_title = '',
+      merged_block_type,
+      provider_config,
+    } = req.body;
+
+    if (!Array.isArray(blocks) || blocks.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: '请至少选择 2 个简历模块进行合并',
+      });
+    }
+
+    const validation = validateProviderConfig(provider_config);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+        error_code: validation.errorCode,
+        error_type: validation.errorType,
+      });
+    }
+
+    const { client, model, baseURL } = getLlmClient(provider_config, { timeoutMs: 40000 });
+    llmCtx = { model, baseUrl: baseURL };
+
+    // 格式化待合并模块文本
+    const sourceBlocksText = blocks.map((b: ResumeBlock, idx: number) => {
+      const content = (b.refactored_text || b.original_text || '').trim();
+      return `### 待合并模块 ${idx + 1}：【${b.title}】 (类型: ${b.type})\n${content}`;
+    }).join('\n\n---\n\n');
+
+    const systemPrompt = `你是一位顶级求职咨询顾问与专家级简历架构师，擅长将求职者零散、重叠或旧版本的经历融合成代表性强、逻辑缜密、量化突出的高含金量简历模块。
+你的核心任务是：
+1. 【去粗取精与去重】：彻底剔除冗长的日常琐事流水账，剔除两段经历中重复或过时的非核心描述；
+2. 【业绩成果深度融合】：将多个模块的量化业务价值、系统性能指标、组织影响力融为一体，使之看起来是一段更具规模与深度的综合项目或工作经历；
+3. 【STAR 自然叙事护栏】：严格遵守行业优秀简历规范，使用【动词 + 技术栈 + 业务动作 + 量化成果】的自然 Bullet Points 叙述，严禁输出任何形式的【背景】、【行动】、【结果】或 - S:、- T:、- A:、- R: 骨架标签；
+4. 【技术栈提取】：归纳提炼这两段经历涉及的核心技术栈列表；
+5. 【纯 JSON 输出】：必须且只能返回纯 JSON，不要包含任何 markdown 代码块外部的说明文字。格式如下：
+{
+  "title": "合并后的精炼标题（如：分布式高并发架构研发与治理）",
+  "refactored_text": "合并后的精简排版正文（包含 3~5 条高含金量 bullet points，支持技术栈胶囊）",
+  "change_rationale": "合并与提炼逻辑简要说明（不超过 80 字）",
+  "tech_stack": ["技术栈1", "技术栈2"]
+}`;
+
+    const userPrompt = `【目标求职方向】：${target_title || '通用高端岗位'}
+${merge_instructions ? `【用户专属合并诉求】：${merge_instructions}\n` : ''}
+${merged_block_title ? `【用户建议新标题】：${merged_block_title}\n` : ''}
+【待合并的原始模块集合】：
+${sourceBlocksText}
+
+请按照要求将以上 ${blocks.length} 个模块深度提炼融合成 1 个高质量模块，直接输出纯 JSON：`;
+
+    let completion;
+    try {
+      completion = await client.chat.completions.create({
+        model: model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.3,
+        response_format: { type: 'json_object' },
+      });
+    } catch (e: any) {
+      completion = await client.chat.completions.create({
+        model: model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.3,
+      });
+    }
+
+    const rawJson = completion?.choices?.[0]?.message?.content || '{}';
+    const parsed = safeExtractJson(rawJson) || {};
+
+    const fallbackTitle = merged_block_title?.trim() || `${blocks[0]?.title || '综合模块'} (合并提炼)`;
+    const finalTitle = parsed.title?.trim() || fallbackTitle;
+    const finalType = merged_block_type || blocks[0]?.type || 'project';
+
+    let rawMergedText = parsed.refactored_text || '';
+    if (!rawMergedText) {
+      // 降级拼接
+      rawMergedText = blocks.map((b: ResumeBlock) => b.refactored_text || b.original_text).join('\n\n');
+    }
+
+    const sanitizedMergedText = sanitizeResumeBlockText(rawMergedText);
+
+    const mergedBlock: ResumeBlock = {
+      id: randomUUID(),
+      type: finalType,
+      title: finalTitle,
+      original_text: blocks.map((b: ResumeBlock) => `【${b.title}】\n${b.original_text || b.refactored_text}`).join('\n\n'),
+      refactored_text: sanitizedMergedText,
+      change_rationale: parsed.change_rationale || `已将「${blocks.map((b: ResumeBlock) => b.title).join('、')}」深度合并提炼，去重并强化了核心量化成果。`,
+      status: 'modified',
+    };
+
+    return res.json({
+      success: true,
+      merged_block: mergedBlock,
+      source_block_ids: blocks.map((b: ResumeBlock) => b.id),
+    });
+  } catch (err: any) {
+    console.error('[MergeBlocks LLM Error]:', err);
+    const formatted = formatLlmError(err, llmCtx);
+    return res.status(formatted.statusCode).json({
+      success: false,
+      message: `模块智能合并失败: ${formatted.message}`,
+      error_code: formatted.errorCode,
+      error_type: formatted.errorType,
+    });
   }
 });
 

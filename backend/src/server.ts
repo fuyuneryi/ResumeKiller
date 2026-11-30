@@ -9,7 +9,7 @@ import { getDb } from './db';
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3101;
 
 // 跨域支持 (允许来自前端 Vite/Next.js 开发端口的请求)
 app.use(cors({

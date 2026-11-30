@@ -1,29 +1,21 @@
 import { ProviderConfig } from '../types';
+import {
+  saveSecureConfig,
+  getStoredConfigSync,
+  getStoredConfigAsync,
+  clearStoredConfig,
+} from './secureStorage';
 
-const STORAGE_KEY = 'resume_killer_provider_config';
+export { saveSecureConfig, getStoredConfigAsync, clearStoredConfig };
 
-const DEFAULT_CONFIG: ProviderConfig = {
-  provider: 'deepseek',
-  apiKey: '',
-  baseUrl: 'https://api.deepseek.com',
-  modelName: 'deepseek-chat',
-};
-
+// 兼容原同步调用接口
 export function getStoredConfig(): ProviderConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_CONFIG;
-    const parsed = JSON.parse(raw);
-    return { ...DEFAULT_CONFIG, ...parsed };
-  } catch (e) {
-    return DEFAULT_CONFIG;
-  }
+  return getStoredConfigSync();
 }
 
 export function saveStoredConfig(cfg: ProviderConfig): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-  } catch (e) {
-    console.error('Failed to save provider config to localStorage', e);
-  }
+  // 触发异步持久化加密落盘
+  saveSecureConfig(cfg).catch(err => {
+    console.error('Failed to securely save config', err);
+  });
 }

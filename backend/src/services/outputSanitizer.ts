@@ -14,6 +14,8 @@ const INLINE_LETTER_STAR_ANNOTATION_REGEX =
   /[（(]\s*[STAR]\s*[—–\-:：/／]?\s*(?:背景|情境|情况|任务|目标|行动|措施|举措|结果|成果|收益)\s*[）)]/g;
 
 const LEADING_FRAMEWORK_LABEL_PATTERNS: RegExp[] = [
+  // 【背景】 / 【任务】 / 【行动】 / 【结果】 / 【情境】 / 【成果】 / 【措施】
+  /^[【\[]\s*(?:背景|情境|情况|任务|目标|行动|措施|举措|结果|成果|收益|产出)\s*[】\]]\s*[：:.\-—–]?\s*/,
   // 【S（背景）】 / [A(行动)] / 【S】
   /^[【\[]\s*[STAR](?:\s*[（(][^）)]{1,16}[）)])?\s*[】\]]\s*[：:.\-—–]?\s*/,
   // 【Situation】 / 【Action】 / 【STAR法则】
@@ -36,6 +38,7 @@ function stripLineStarPrefix(rawLine: string): string {
 
   // 剥离成对加粗星号（预览区按纯文本渲染，避免直接露出 ** 符号）
   body = body.replace(/\*\*([^*]+)\*\*/g, '$1');
+  body = body.replace(/：：/g, '：').replace(/::/g, ':');
 
   // 剥离开头外露的方法论前缀（支持连续组合如 "S：Action: xxx"）
   let changed = true;

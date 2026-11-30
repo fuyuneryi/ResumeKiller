@@ -10,9 +10,9 @@ import { Step3Refactor } from './views/Step3Refactor';
 import { DirectResumeEditor } from './views/DirectResumeEditor';
 import { ResumePreviewCard } from './components/ResumePreviewCard';
 import { ProviderConfig, DiagnosisResult, ResumeBlock, ResumeSession } from './types';
-import { getStoredConfig, saveStoredConfig } from './lib/storage';
+import { getStoredConfig, saveStoredConfig, getStoredConfigAsync } from './lib/storage';
 import { parseRawResumeToBlocks } from './lib/resumeParser';
-import { analyzeResume, refactorResume, saveSessionFinalized, upsertSession } from './lib/api';
+import { analyzeResume, refactorResume, saveSessionFinalized, upsertSession, isConfigValid } from './lib/api';
 
 function reorderBlocks(list: ResumeBlock[], fromIndex: number, toIndex: number): ResumeBlock[] {
   if (
@@ -71,12 +71,21 @@ export function App() {
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
   const [loadingRefactor, setLoadingRefactor] = useState(false);
 
-  // 自动弹出设置
+  // 初始化高强度解密并判定是否需要弹窗
   useEffect(() => {
-    if (!providerConfig.apiKey) {
-      setIsSettingsOpen(true);
-    }
-  }, [providerConfig.apiKey]);
+    let active = true;
+    getStoredConfigAsync().then((secureCfg) => {
+      if (!active) return;
+      if (secureCfg && secureCfg.apiKey) {
+        setProviderConfig(secureCfg);
+      } else {
+        setIsSettingsOpen(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSaveConfig = (cfg: ProviderConfig) => {
     setProviderConfig(cfg);
@@ -209,10 +218,13 @@ export function App() {
 
   // 开始匹配分析
   const handleStartDiagnosis = async () => {
-    if (!providerConfig.apiKey) {
+    const check = isConfigValid(providerConfig);
+    if (!check.valid) {
+      alert(`${check.message}，配置完成后方可发起智能诊断。`);
       setIsSettingsOpen(true);
       return;
     }
+
     setLoadingDiagnosis(true);
     setIsSaved(false);
     setVersionName('');
@@ -235,7 +247,16 @@ export function App() {
         setCurrentStep(2);
         setMaxReachedStep(2);
       } else {
-        alert(res.message || '匹配分析失败，请检查配置或重试');
+        const msg = res.message || '匹配分析失败，请检查配置或重试';
+        alert(msg);
+        if (
+          res.error_code === 'AUTH_FAILED' ||
+          res.error_code === 'API_KEY_MISSING' ||
+          res.error_code === 'BASE_URL_INVALID' ||
+          res.error_code === 'MODEL_NOT_FOUND'
+        ) {
+          setIsSettingsOpen(true);
+        }
       }
     } catch (err: any) {
       alert(err.message || '网络请求错误');
@@ -246,10 +267,13 @@ export function App() {
 
   // 进入修改方案生成
   const handleProceedToRefactor = async () => {
-    if (!providerConfig.apiKey) {
+    const check = isConfigValid(providerConfig);
+    if (!check.valid) {
+      alert(`${check.message}，配置完成后方可生成重构方案。`);
       setIsSettingsOpen(true);
       return;
     }
+
     setLoadingRefactor(true);
     setIsSaved(false);
     setVersionName('');
@@ -262,7 +286,16 @@ export function App() {
         setCurrentStep(3);
         setMaxReachedStep(prev => Math.max(prev, 3));
       } else {
-        alert(res.message || '生成修改方案失败（未生成有效模块），请重试');
+        const msg = res.message || '生成修改方案失败，请重试';
+        alert(msg);
+        if (
+          res.error_code === 'AUTH_FAILED' ||
+          res.error_code === 'API_KEY_MISSING' ||
+          res.error_code === 'BASE_URL_INVALID' ||
+          res.error_code === 'MODEL_NOT_FOUND'
+        ) {
+          setIsSettingsOpen(true);
+        }
       }
     } catch (err: any) {
       alert(err.message || '网络请求错误');
@@ -411,6 +444,7 @@ export function App() {
                       onMarkUnsaved={() => setIsSaved(false)}
                       activeBlockIndex={activeBlockIndex}
                       setActiveBlockIndex={setActiveBlockIndex}
+                      onOpenSettings={() => setIsSettingsOpen(true)}
                     />
                   </div>
                 </section>

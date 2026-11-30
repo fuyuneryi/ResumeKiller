@@ -6,9 +6,15 @@
     "dev": "concurrently \"pnpm --filter resume-killer-backend dev\" \"pnpm --filter resume-killer-frontend dev\"",
     "dev:backend": "pnpm --filter resume-killer-backend dev",
     "dev:frontend": "pnpm --filter resume-killer-frontend dev",
-    "build": "pnpm --filter resume-killer-backend build && pnpm --filter resume-killer-frontend build"
+    "build": "pnpm --filter resume-killer-backend build && pnpm --filter resume-killer-frontend build",
+    "test:unit": "tsx tests/unit/sanitizer_test.ts",
+    "test:api": "tsx tests/api/api_test_suite.ts",
+    "test:e2e": "tsx tests/e2e/e2e_full_workflow.ts",
+    "test": "pnpm test:unit && pnpm test:api && pnpm test:e2e"
   },
   "devDependencies": {
-    "concurrently": "^9.2.5"
+    "concurrently": "^9.2.5",
+    "playwright": "^1.65.1",
+    "tsx": "^4.23.15"
   }
 }

@@ -21,12 +21,16 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Merge,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
 import { BlockType, ProviderConfig, ResumeBlock } from '../types';
-import { parseResumeFile, refineBlock, RefineChatMessage } from '../lib/api';
+import { parseResumeFile, refineBlock, RefineChatMessage, isConfigValid } from '../lib/api';
 import { desensitizeResume } from '../lib/desensitize';
 import { createDefaultBlankBlocks, parseRawResumeToBlocks } from '../lib/resumeParser';
 import { ResumeFormModal } from '../components/ResumeFormModal';
+import { MergeBlocksModal } from '../components/MergeBlocksModal';
 
 interface RefineChatItem {
   id: string;
@@ -170,6 +174,11 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
   const [chatsByBlock, setChatsByBlock] = useState<Record<string, RefineChatItem[]>>({});
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const moduleTitleInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 模块多选合并与迭代管理
+  const [isMergeMode, setIsMergeMode] = useState<boolean>(false);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [showMergeModal, setShowMergeModal] = useState<boolean>(false);
 
   useEffect(() => {
     if (blocks.length > 0 && activeBlockIndex >= blocks.length) {
@@ -350,6 +359,33 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     }
   };
 
+  // 切换模块勾选状态 (用于批量合并)
+  const handleToggleSelectBlock = (id: string) => {
+    setSelectedBlockIds(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  // 完成模块合并替换
+  const handleConfirmMerge = (mergedBlock: ResumeBlock, sourceBlockIds: string[]) => {
+    const firstIndex = blocks.findIndex(b => sourceBlockIds.includes(b.id));
+    const insertAt = firstIndex >= 0 ? firstIndex : 0;
+
+    const remaining = blocks.filter(b => !sourceBlockIds.includes(b.id));
+    const nextBlocks = [
+      ...remaining.slice(0, insertAt),
+      mergedBlock,
+      ...remaining.slice(insertAt),
+    ];
+
+    setBlocks(nextBlocks);
+    setActiveBlockIndex(insertAt);
+    setSelectedBlockIds([]);
+    setIsMergeMode(false);
+    onMarkUnsaved();
+    triggerToast(`✨ 已成功将 ${sourceBlockIds.length} 个模块合并为「${mergedBlock.title}」！`);
+  };
+
   // 保存定稿
   const handleTriggerSave = async () => {
     setSavingLoading(true);
@@ -371,8 +407,9 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     if (!finalInstruction || aiLoading) return;
     const shownLabel = (displayLabel ?? finalInstruction).trim();
 
-    if (!providerConfig?.apiKey) {
-      alert('使用 AI 润色前，请先在右上角「模型配置」中填写并保存 API Key（纯手动编辑无需配置 Key）');
+    const check = isConfigValid(providerConfig);
+    if (!check.valid) {
+      alert(`${check.message}，配置完成后方可发起 AI 润色（纯手动修改无需 Key）。`);
       onOpenSettings();
       return;
     }
@@ -435,6 +472,14 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
             { id: `ee_${Date.now()}`, role: 'assistant', content: `润色失败：${res.message || '请重试'}` },
           ],
         }));
+        if (
+          res.error_code === 'AUTH_FAILED' ||
+          res.error_code === 'API_KEY_MISSING' ||
+          res.error_code === 'BASE_URL_INVALID' ||
+          res.error_code === 'MODEL_NOT_FOUND'
+        ) {
+          setTimeout(() => onOpenSettings(), 600);
+        }
       }
     } catch (err: any) {
       setChatsByBlock(prev => ({
@@ -711,60 +756,132 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
         </div>
       )}
 
-      {/* 2. 分模块导航条 + 新增模块入口 */}
+      {/* 2. 分模块导航条 + 合并/新增模块入口 */}
       <div className="flex items-start gap-1.5 shrink-0 relative">
         <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1.5">
           {blocks.map((b, idx) => {
             const isCurrent = idx === activeBlockIndex;
+            const isSelected = selectedBlockIds.includes(b.id);
             return (
               <button
                 key={b.id}
                 type="button"
-                onClick={() => setActiveBlockIndex(idx)}
+                onClick={() => {
+                  if (isMergeMode) {
+                    handleToggleSelectBlock(b.id);
+                  } else {
+                    setActiveBlockIndex(idx);
+                  }
+                }}
                 className={`h-8 px-2.5 rounded-lg text-xs whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 cursor-pointer ${
-                  isCurrent
+                  isMergeMode
+                    ? isSelected
+                      ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
+                      : 'bg-indigo-50/60 text-indigo-900 border-indigo-200 hover:bg-indigo-100 font-medium'
+                    : isCurrent
                     ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 font-medium'
                 }`}
               >
-                <span
-                  className={`text-[10px] font-mono px-1 rounded ${
-                    isCurrent ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  0{idx + 1}
-                </span>
+                {isMergeMode ? (
+                  isSelected ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-white" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 text-indigo-400" />
+                  )
+                ) : (
+                  <span
+                    className={`text-[10px] font-mono px-1 rounded ${
+                      isCurrent ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    0{idx + 1}
+                  </span>
+                )}
                 <span>{b.title}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowAddMenu(!showAddMenu)}
-            className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>新增模块</span>
-          </button>
-
-          {showAddMenu && (
-            <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-xl shadow-xl border border-slate-200 p-1.5 z-40 space-y-0.5 animate-in fade-in">
-              {ADD_BLOCK_OPTIONS.map(opt => (
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* 合并模块入口 */}
+          {blocks.length >= 2 && (
+            isMergeMode ? (
+              <div className="flex items-center gap-1">
                 <button
-                  key={opt.type}
                   type="button"
-                  onClick={() => handleAddBlock(opt)}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors flex items-center justify-between cursor-pointer"
+                  onClick={() => {
+                    if (selectedBlockIds.length < 2) {
+                      alert('请至少勾选 2 个需要合并的模块！');
+                      return;
+                    }
+                    setShowMergeModal(true);
+                  }}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                    selectedBlockIds.length >= 2
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs animate-pulse'
+                      : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                  }`}
+                  title={selectedBlockIds.length >= 2 ? '开始合并选中的模块' : '请勾选至少 2 个模块'}
                 >
-                  <span>{opt.label}</span>
-                  <Plus className="w-3 h-3 text-slate-400" />
+                  <Merge className="w-3.5 h-3.5" />
+                  <span>合并选中 ({selectedBlockIds.length})</span>
                 </button>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMergeMode(false);
+                    setSelectedBlockIds([]);
+                  }}
+                  className="h-8 px-2 rounded-lg text-xs text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+                >
+                  退出
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMergeMode(true);
+                  setSelectedBlockIds([]);
+                  triggerToast('💡 已开启模块多选模式，请点击勾选 2 个或多个模块进行合并');
+                }}
+                className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-indigo-600 border border-indigo-200 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                title="选择多个模块合并为一个综合模块（针对旧简历向新简历迭代）"
+              >
+                <Merge className="w-3.5 h-3.5 text-indigo-600" />
+                <span>合并模块</span>
+              </button>
+            )
           )}
+
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAddMenu(!showAddMenu)}
+              className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>新增模块</span>
+            </button>
+
+            {showAddMenu && (
+              <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-xl shadow-xl border border-slate-200 p-1.5 z-40 space-y-0.5 animate-in fade-in">
+                {ADD_BLOCK_OPTIONS.map(opt => (
+                  <button
+                    key={opt.type}
+                    type="button"
+                    onClick={() => handleAddBlock(opt)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors flex items-center justify-between cursor-pointer"
+                  >
+                    <span>{opt.label}</span>
+                    <Plus className="w-3 h-3 text-slate-400" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -981,6 +1098,16 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
           </div>
         </div>
       )}
+
+      {/* 模块合并与迭代提炼弹窗 */}
+      <MergeBlocksModal
+        isOpen={showMergeModal}
+        onClose={() => setShowMergeModal(false)}
+        selectedBlocks={blocks.filter(b => selectedBlockIds.includes(b.id))}
+        targetTitle={targetTitle}
+        providerConfig={providerConfig}
+        onConfirmMerge={handleConfirmMerge}
+      />
     </div>
   );
 };
