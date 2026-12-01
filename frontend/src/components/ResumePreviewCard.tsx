@@ -1,13 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Printer, FileDown, Copy, Check, Sparkles, FileText, Eye, Palette, GripVertical } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Printer, FileDown, Copy, Check, Sparkles, FileText, Eye, Palette, GripVertical, Shield, ShieldOff } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ResumeBlock } from '../types';
 import { exportToDocx } from '../lib/exportDocx';
+import { desensitizeResume, desensitizeResumeBlocks } from '../lib/desensitize';
 import {
   RESUME_TEMPLATES,
   ResumeTemplateId,
   parseBlockContent,
 } from '../lib/resumeTemplates';
+import { extractProfileHeaderFromBlocks } from './StyledResumeSheet';
 
 interface ResumePreviewCardProps {
   targetTitle: string;
@@ -19,6 +21,10 @@ interface ResumePreviewCardProps {
   onSelectBlockIndex?: (idx: number) => void;
   editorMode?: boolean;
   onReorderBlocks?: (fromIndex: number, toIndex: number) => void;
+  templateId?: ResumeTemplateId;
+  onTemplateChange?: (id: ResumeTemplateId) => void;
+  desensitizeEnabled?: boolean;
+  onToggleDesensitize?: (enabled: boolean) => void;
 }
 
 export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
@@ -31,11 +37,20 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
   onSelectBlockIndex,
   editorMode = false,
   onReorderBlocks,
+  templateId: controlledTemplateId,
+  onTemplateChange,
+  desensitizeEnabled = false,
+  onToggleDesensitize,
 }) => {
   const [copied, setCopied] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [highlightDiff, setHighlightDiff] = useState(true);
-  const [templateId, setTemplateId] = useState<ResumeTemplateId>('geek-markdown');
+  const [internalTemplateId, setInternalTemplateId] = useState<ResumeTemplateId>('geek-markdown');
+  const templateId = controlledTemplateId ?? internalTemplateId;
+  const setTemplateId = (id: ResumeTemplateId) => {
+    setInternalTemplateId(id);
+    onTemplateChange?.(id);
+  };
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{ index: number; position: 'before' | 'after' } | null>(null);
@@ -62,9 +77,21 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
   const prevBodyStyleRef = useRef<{ userSelect: string; cursor: string } | null>(null);
   const cleanupGlobalListenersRef = useRef<(() => void) | null>(null);
 
-  const hasBlocks = blocks && blocks.length > 0;
+  const displayBlocks = useMemo(
+    () => (desensitizeEnabled ? desensitizeResumeBlocks(blocks) : blocks),
+    [blocks, desensitizeEnabled]
+  );
+  const displayRawText = useMemo(
+    () => (desensitizeEnabled ? desensitizeResume(rawResumeText) : rawResumeText),
+    [rawResumeText, desensitizeEnabled]
+  );
+
+  const hasBlocks = displayBlocks && displayBlocks.length > 0;
   const showStructuredView = (viewMode === 'refactored' || editorMode) && hasBlocks;
-  const canReorder = Boolean(onReorderBlocks && showStructuredView && blocks.length > 1);
+  const profileHeader = showStructuredView
+    ? extractProfileHeaderFromBlocks(displayBlocks, targetTitle)
+    : { displayName: targetTitle || '个人求职简历', metaItems: [], consumedFirstBlock: false };
+  const canReorder = Boolean(onReorderBlocks && showStructuredView && displayBlocks.length > 1);
   const canReorderRef = useRef<boolean>(canReorder);
   canReorderRef.current = canReorder;
   const currentTemplate = RESUME_TEMPLATES.find(t => t.id === templateId) || RESUME_TEMPLATES[0];
@@ -327,15 +354,6 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
     window.addEventListener('keydown', handleGlobalKeyDown);
   };
 
-  // 根据目标岗位名称智能自动推荐默认模板（技术岗 vs 非技术岗）
-  useEffect(() => {
-    if (!targetTitle) return;
-    const isTech = /开发|工程|架构|算法|前端|后端|全栈|测试|运维|数据|C\+\+|Java|Python|Go/i.test(targetTitle);
-    if (!isTech && templateId === 'geek-markdown') {
-      setTemplateId('awesome-modern');
-    }
-  }, [targetTitle]);
-
   // 当左侧线性切换模块时，右侧 A4 画布自动平滑滚动定位到对应模块
   useEffect(() => {
     if (activeDragRef.current) return;
@@ -347,18 +365,18 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
     }
   }, [activeBlockIndex, showStructuredView]);
 
-  // 复制纯文本/Markdown
+  // 复制纯文本/Markdown（实时遵循脱敏开关状态）
   const handleCopy = async () => {
     let content = '';
     if (showStructuredView) {
-      content = blocks
+      content = displayBlocks
         .map(b => {
           const text = b.status === 'rejected' ? b.original_text : b.refactored_text;
-          return `### ${b.title}\n\n${text}`;
+          return `${b.title}\n${text}`;
         })
         .join('\n\n');
     } else {
-      content = rawResumeText;
+      content = displayRawText;
     }
 
     try {
@@ -370,11 +388,11 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
     }
   };
 
-  // 导出 Word
+  // 导出 Word（实时遵循脱敏开关状态）
   const handleDownloadDocx = async () => {
     setExportingDocx(true);
     try {
-      const blob = await exportToDocx(targetTitle, blocks);
+      const blob = await exportToDocx(targetTitle, displayBlocks);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -438,16 +456,10 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
         );
 
       case 'awesome-modern': {
-        const delimMatch = block.title.match(/^([^：:·\s]{1,6})[：:·\s]+(.+)$/);
-        let badgeText = block.title;
-        let restText = '';
-        if (delimMatch) {
-          badgeText = delimMatch[1];
-          restText = delimMatch[2];
-        } else if (block.title.length > 6) {
-          badgeText = block.title.slice(0, 4);
-          restText = block.title.slice(4).replace(/^[：:·\s]+/, '');
-        }
+        // 仅在包含显式分隔符（： / : / ·）时拆分前缀胶囊，避免机械截断带括号/编号的标题
+        const delimMatch = block.title.match(/^([^：:·]{2,6})[：:·]\s*(.+)$/);
+        const badgeText = delimMatch ? delimMatch[1] : block.title;
+        const restText = delimMatch ? delimMatch[2] : '';
         return (
           <div className="flex items-center justify-between pb-1.5 border-b border-indigo-100 mb-2.5">
             <h2 className="text-xs sm:text-[13px] font-extrabold text-slate-900 flex items-center gap-2">
@@ -488,67 +500,135 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
     }
   };
 
-  // 智能渲染结构化 Block 内容
+  // 智能渲染结构化 Block 内容（支持单条目及大模块内多条目经历）
   const renderStructuredBlockBody = (block: ResumeBlock, isRejected: boolean) => {
     const parsed = parseBlockContent(block, isRejected);
     const isJakes = templateId === 'jakes-latex';
     const isAwesome = templateId === 'awesome-modern';
+    const normalizedTitleTail = block.title.replace(/^[^：:]+[：:]\s*/, '').trim();
 
-    return (
-      <div className="space-y-2 text-xs sm:text-[13px] text-slate-800 leading-relaxed">
-        {/* 1. 首行元数据头（公司/项目名 + 角色 + 时间右对齐） */}
-        {parsed.headerMeta && (
-          <div className="flex flex-wrap items-baseline justify-between gap-2 pt-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-slate-950 text-[13px] sm:text-sm">
-                {parsed.headerMeta.primary}
-              </span>
-              {parsed.headerMeta.secondary && (
+    const renderSingleEntry = (
+      entry: {
+        headerMeta?: { primary: string; secondary?: string; date?: string };
+        techStack?: string[];
+        bulletItems: Array<{ prefixTag?: string; text: string }>;
+      },
+      entryIdx: number,
+      totalEntries: number
+    ) => {
+      const isPrimaryDuplicatedInTitle = Boolean(
+        totalEntries === 1 &&
+          entry.headerMeta?.primary &&
+          normalizedTitleTail &&
+          normalizedTitleTail !== block.title.trim() &&
+          normalizedTitleTail === entry.headerMeta.primary.trim()
+      );
+      const showHeaderRow = Boolean(
+        entry.headerMeta &&
+          (!isPrimaryDuplicatedInTitle || entry.headerMeta.secondary || entry.headerMeta.date)
+      );
+
+      return (
+        <div
+          key={entryIdx}
+          className={`space-y-1.5 ${
+            entryIdx > 0 ? 'pt-3 mt-1 border-t border-slate-100/90' : ''
+          }`}
+        >
+          {showHeaderRow && entry.headerMeta && (
+            <div className="flex flex-wrap items-baseline justify-between gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {!isPrimaryDuplicatedInTitle && (
+                  <span className="font-bold text-slate-950 text-[13px] sm:text-sm">
+                    {entry.headerMeta.primary}
+                  </span>
+                )}
+                {entry.headerMeta.secondary && (
+                  <span
+                    className={
+                      isJakes
+                        ? 'italic text-slate-700 font-medium text-xs'
+                        : isAwesome
+                        ? 'px-2 py-0.2 rounded bg-indigo-50 text-indigo-700 font-semibold text-[11px] border border-indigo-100'
+                        : 'px-2 py-0.2 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]'
+                    }
+                  >
+                    {entry.headerMeta.secondary}
+                  </span>
+                )}
+              </div>
+              {entry.headerMeta.date && (
                 <span
-                  className={
-                    isJakes
-                      ? 'italic text-slate-700 font-medium text-xs'
-                      : isAwesome
-                      ? 'px-2 py-0.2 rounded bg-indigo-50 text-indigo-700 font-semibold text-[11px] border border-indigo-100'
-                      : 'px-2 py-0.2 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]'
-                  }
+                  className={`text-xs font-mono shrink-0 ${
+                    isJakes ? 'italic text-slate-700' : 'text-slate-500 font-medium'
+                  }`}
                 >
-                  {parsed.headerMeta.secondary}
+                  {entry.headerMeta.date}
                 </span>
               )}
             </div>
-            {parsed.headerMeta.date && (
-              <span
-                className={`text-xs font-mono shrink-0 ${
-                  isJakes ? 'italic text-slate-700' : 'text-slate-500 font-medium'
-                }`}
-              >
-                {parsed.headerMeta.date}
-              </span>
-            )}
-          </div>
-        )}
+          )}
 
-        {/* 2. 技术栈胶囊行 */}
-        {parsed.techStack && parsed.techStack.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 py-0.5">
-            <span className="text-[11px] font-bold text-slate-500">技术栈：</span>
-            {parsed.techStack.map((tech, tIdx) => (
-              <span
-                key={tIdx}
-                className={
-                  isJakes
-                    ? 'text-[11px] font-mono text-slate-800 underline decoration-slate-300'
-                    : 'px-1.5 py-0.2 text-[11px] font-mono font-medium bg-slate-100 text-slate-700 rounded border border-slate-200/80'
-                }
-              >
-                {tech}
-              </span>
-            ))}
-          </div>
-        )}
+          {entry.techStack && entry.techStack.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 py-0.5">
+              <span className="text-[11px] font-bold text-slate-500">技术栈：</span>
+              {entry.techStack.map((tech, tIdx) => (
+                <span
+                  key={tIdx}
+                  className={
+                    isJakes
+                      ? 'text-[11px] font-mono text-slate-800 underline decoration-slate-300'
+                      : 'px-1.5 py-0.2 text-[11px] font-mono font-medium bg-slate-100 text-slate-700 rounded border border-slate-200/80'
+                  }
+                >
+                  {tech}
+                </span>
+              ))}
+            </div>
+          )}
 
-        {/* 3. 技能分类对齐网格 */}
+          {entry.bulletItems && entry.bulletItems.length > 0 && (
+            <ul
+              className={`space-y-1.5 ${
+                isAwesome && (block.type === 'project' || block.title.includes('项目'))
+                  ? 'border-l-2 border-indigo-100 pl-3 ml-0.5'
+                  : ''
+              }`}
+            >
+              {entry.bulletItems.map((bItem, bIdx) => (
+                <li key={bIdx} className="flex items-start gap-2 leading-relaxed">
+                  {entry.bulletItems.length > 1 && (
+                    <span
+                      className={`select-none mt-1 text-[10px] ${
+                        isAwesome ? 'text-indigo-500' : 'text-slate-500'
+                      }`}
+                    >
+                      ●
+                    </span>
+                  )}
+                  <div
+                    className={`flex-1 ${
+                      highlightDiff && !isRejected ? 'decoration-emerald-400/50' : ''
+                    }`}
+                  >
+                    {bItem.prefixTag && (
+                      <span className="font-bold text-slate-900 mr-1">
+                        {isJakes ? `${bItem.prefixTag}：` : `【${bItem.prefixTag}】`}
+                      </span>
+                    )}
+                    <span className="text-slate-800">{bItem.text}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    };
+
+    return (
+      <div className="space-y-2 text-xs sm:text-[13px] text-slate-800 leading-relaxed">
+        {/* 1. 技能分类对齐网格 */}
         {parsed.skillItems && parsed.skillItems.length > 0 && (
           <div className="space-y-1.5">
             {parsed.skillItems.map((item, sIdx) => (
@@ -571,44 +651,19 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
           </div>
         )}
 
-        {/* 4. 结构化要点列表 (Bullet Points) */}
-        {parsed.bulletItems && parsed.bulletItems.length > 0 && (
-          <ul
-            className={`space-y-1.5 ${
-              isAwesome && (block.type === 'project' || block.title.includes('项目'))
-                ? 'border-l-2 border-indigo-100 pl-3 ml-0.5'
-                : ''
-            }`}
-          >
-            {parsed.bulletItems.map((bItem, bIdx) => (
-              <li key={bIdx} className="flex items-start gap-2 leading-relaxed">
-                {parsed.bulletItems.length > 1 && (
-                  <span
-                    className={`select-none mt-1 text-[10px] ${
-                      isAwesome ? 'text-indigo-500' : 'text-slate-500'
-                    }`}
-                  >
-                    ●
-                  </span>
-                )}
-                <div
-                  className={`flex-1 ${
-                    highlightDiff && !isRejected
-                      ? 'decoration-emerald-400/50'
-                      : ''
-                  }`}
-                >
-                  {bItem.prefixTag && (
-                    <span className="font-bold text-slate-900 mr-1">
-                      {isJakes ? `${bItem.prefixTag}：` : `【${bItem.prefixTag}】`}
-                    </span>
-                  )}
-                  <span className="text-slate-800">{bItem.text}</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+        {/* 2. 多条目大模块（工作经历 / 项目经历 / 教育背景） */}
+        {parsed.entries && parsed.entries.length > 0
+          ? parsed.entries.map((entry, idx) => renderSingleEntry(entry, idx, parsed.entries!.length))
+          : !parsed.skillItems &&
+            renderSingleEntry(
+              {
+                headerMeta: parsed.headerMeta,
+                techStack: parsed.techStack,
+                bulletItems: parsed.bulletItems,
+              },
+              0,
+              1
+            )}
       </div>
     );
   };
@@ -732,6 +787,31 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
 
         {/* 快捷交付动作按钮 */}
         <div className="flex items-center gap-1.5">
+          {onToggleDesensitize && (
+            <button
+              type="button"
+              data-testid="preview-desensitize-toggle"
+              onClick={() => onToggleDesensitize(!desensitizeEnabled)}
+              className={`px-2 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1 transition-colors shadow-2xs cursor-pointer ${
+                desensitizeEnabled
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100/70'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+              title={
+                desensitizeEnabled
+                  ? '已开启隐私脱敏（点击切换为真实信息用于导出投递）'
+                  : '当前为真实原文（点击实时遮罩隐私信息）'
+              }
+            >
+              {desensitizeEnabled ? (
+                <Shield className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <ShieldOff className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span className="hidden xl:inline">{desensitizeEnabled ? '已脱敏' : '原文'}</span>
+            </button>
+          )}
+
           {!editorMode && viewMode === 'refactored' && hasBlocks && (
             <button
               onClick={() => setHighlightDiff(!highlightDiff)}
@@ -788,48 +868,114 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
             templateId === 'jakes-latex' ? 'font-serif sm:font-sans' : 'font-sans'
           }`}
         >
-          {/* 简历抬头 (根据不同模板呈现不同头部美学) */}
+          {/* 简历抬头 (根据不同模板呈现不同头部美学，并自然融合首块基本信息) */}
           {templateId === 'awesome-modern' ? (
-            <div className="pb-4 border-b-2 border-indigo-600 mb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div
+              onClick={() => profileHeader.consumedFirstBlock && onSelectBlockIndex?.(0)}
+              className={`pb-4 border-b-2 border-indigo-600 mb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-2 transition-all rounded-lg ${
+                profileHeader.consumedFirstBlock
+                  ? activeBlockIndex === 0
+                    ? 'ring-2 ring-indigo-500/80 bg-indigo-50/20 p-3 -mx-3 cursor-pointer print:ring-0 print:bg-transparent print:p-0 print:mx-0'
+                    : 'hover:bg-slate-50/80 p-1.5 -mx-1.5 cursor-pointer print:p-0 print:mx-0'
+                  : ''
+              }`}
+            >
               <div>
                 <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-                  {targetTitle ? `${targetTitle}` : '个人求职简历'}
+                  {profileHeader.consumedFirstBlock
+                    ? profileHeader.displayName
+                    : targetTitle
+                    ? `${targetTitle}`
+                    : '个人求职简历'}
                 </h1>
-                <p className="text-xs text-indigo-600 font-semibold mt-1 print-hide">
-                  {currentTemplate.name} · 1~2 页标准 A4 版式
-                </p>
+                {profileHeader.consumedFirstBlock && profileHeader.metaItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1.5">
+                    {profileHeader.metaItems.map((item, idx) => (
+                      <span key={idx} className="inline-flex items-center gap-1.5">
+                        <span className="w-1 h-1 rounded-full bg-indigo-400 shrink-0"></span>
+                        <span>{item}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-              <div className="text-[11px] text-slate-400 print-hide">
-                点击任意模块可在左侧联动精修 · 拖动模块可调序
+              <div className="text-[11px] text-slate-400 print-hide shrink-0">
+                点击模块联动精修 · 拖动可调序
               </div>
             </div>
           ) : templateId === 'jakes-latex' ? (
-            <div className="text-center pb-3 border-b border-slate-900 mb-5">
+            <div
+              onClick={() => profileHeader.consumedFirstBlock && onSelectBlockIndex?.(0)}
+              className={`text-center pb-3 border-b border-slate-900 mb-5 transition-all rounded-lg ${
+                profileHeader.consumedFirstBlock
+                  ? activeBlockIndex === 0
+                    ? 'ring-2 ring-indigo-500/80 bg-indigo-50/20 p-3 -mx-3 cursor-pointer print:ring-0 print:bg-transparent print:p-0 print:mx-0'
+                    : 'hover:bg-slate-50/80 p-1.5 -mx-1.5 cursor-pointer print:p-0 print:mx-0'
+                  : ''
+              }`}
+            >
               <h1 className="text-xl sm:text-2xl font-bold text-slate-950 tracking-wide uppercase">
-                {targetTitle ? (targetTitle.includes('简历') ? targetTitle : `${targetTitle} · 个人简历`) : '个人求职简历'}
+                {profileHeader.consumedFirstBlock
+                  ? profileHeader.displayName
+                  : targetTitle
+                  ? targetTitle.includes('简历')
+                    ? targetTitle
+                    : `${targetTitle} · 个人简历`
+                  : '个人求职简历'}
               </h1>
-              <div className="text-[11px] text-slate-500 mt-1 print-hide">
-                Jake&apos;s Resume 经典单栏版式 · 支持 1~2 页 A4 · 拖动模块可调序
-              </div>
+              {profileHeader.consumedFirstBlock && profileHeader.metaItems.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-700 mt-1.5">
+                  {profileHeader.metaItems.map((item, idx) => (
+                    <span key={idx} className="inline-flex items-center gap-1.5">
+                      <span className="w-1 h-1 rounded-full bg-slate-400 shrink-0"></span>
+                      <span>{item}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
-            <div className="text-center pb-3.5 border-b-2 border-slate-900 mb-5">
+            <div
+              onClick={() => profileHeader.consumedFirstBlock && onSelectBlockIndex?.(0)}
+              className={`text-center pb-3.5 ${
+                templateId === 'executive-minimal' ? 'border-b-2 border-double border-slate-400' : 'border-b-2 border-slate-900'
+              } mb-5 transition-all rounded-lg ${
+                profileHeader.consumedFirstBlock
+                  ? activeBlockIndex === 0
+                    ? 'ring-2 ring-indigo-500/80 bg-indigo-50/20 p-3 -mx-3 cursor-pointer print:ring-0 print:bg-transparent print:p-0 print:mx-0'
+                    : 'hover:bg-slate-50/80 p-1.5 -mx-1.5 cursor-pointer print:p-0 print:mx-0'
+                  : ''
+              }`}
+            >
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                {targetTitle ? (targetTitle.includes('简历') ? targetTitle : `${targetTitle} · 个人简历`) : '个人求职简历'}
+                {profileHeader.consumedFirstBlock
+                  ? profileHeader.displayName
+                  : targetTitle
+                  ? targetTitle.includes('简历')
+                    ? targetTitle
+                    : `${targetTitle} · 个人简历`
+                  : '个人求职简历'}
               </h1>
-              <div className="flex items-center justify-center gap-2.5 text-[11px] text-slate-500 mt-1.5 print-hide">
-                <span className="bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-slate-700 font-semibold">
-                  {currentTemplate.categoryLabel} · {currentTemplate.name}
-                </span>
-                <span>支持 1~2 页完整篇幅 · 点击联动，拖动模块可调序</span>
-              </div>
+              {profileHeader.consumedFirstBlock && profileHeader.metaItems.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1.5">
+                  {profileHeader.metaItems.map((item, idx) => (
+                    <span key={idx} className="inline-flex items-center gap-1.5">
+                      <span className="w-1 h-1 rounded-full bg-slate-300 shrink-0"></span>
+                      <span>{item}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           {/* 渲染内容 */}
           {showStructuredView ? (
             <div className="space-y-4">
-              {blocks.map((block, idx) => {
+              {displayBlocks.map((block, idx) => {
+                if (profileHeader.consumedFirstBlock && idx === 0) {
+                  return null;
+                }
                 const isRejected = !editorMode && block.status === 'rejected';
                 const isActive = activeBlockIndex === idx;
                 const effectiveTargetIdx =
@@ -842,7 +988,7 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
                 return (
                   <React.Fragment key={block.id}>
                     {/* 当模块数较多时，在第 4 个模块后显示柔和的“第 1 页 / 第 2 页”分页参考提示线 (打印时隐藏) */}
-                    {idx === 4 && blocks.length >= 6 && (
+                    {idx === 4 && displayBlocks.length >= 6 && (
                       <div className="print-hide py-2 flex items-center gap-3 text-[11px] text-slate-400 select-none">
                         <div className="flex-1 border-t border-dashed border-slate-300"></div>
                         <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 font-mono">
@@ -905,9 +1051,9 @@ export const ResumePreviewCard: React.FC<ResumePreviewCardProps> = ({
           ) : (
             /* 原始纯文本解析展示 */
             <div className="space-y-4">
-              {rawResumeText ? (
+              {displayRawText ? (
                 <div className="text-xs sm:text-sm text-slate-800 leading-relaxed whitespace-pre-wrap font-sans">
-                  {rawResumeText}
+                  {displayRawText}
                 </div>
               ) : (
                 <div className="py-24 text-center text-slate-400">

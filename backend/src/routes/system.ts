@@ -152,7 +152,7 @@ router.post('/fetch-models', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.warn('[Fetch Models Error]:', err.message);
     const formatted = formatLlmError(err, llmCtx);
-    return res.json({
+    return res.status(formatted.statusCode).json({
       success: false,
       message: `获取模型列表失败: ${formatted.message}`,
       error_code: formatted.errorCode,

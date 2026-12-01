@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Clock, Trash2, ArrowRight, Loader2, BookmarkCheck, FileText } from 'lucide-react';
+import { X, Clock, Trash2, ArrowRight, Loader2, BookmarkCheck, FileText, AlertCircle, RefreshCw } from 'lucide-react';
 import { getSessions, deleteSessionApi, getSessionDetail } from '../lib/api';
 import { ResumeSession } from '../types';
 
@@ -17,6 +17,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const [sessions, setSessions] = useState<Array<Pick<ResumeSession, 'id' | 'target_title' | 'created_at' | 'is_saved' | 'saved_at' | 'version_name'>>>([]);
   const [filterTab, setFilterTab] = useState<'saved' | 'all'>('saved');
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -27,6 +28,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
   const loadList = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await getSessions(false);
       if (res.success && res.sessions) {
@@ -36,9 +38,12 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         if (!hasSaved) {
           setFilterTab('all');
         }
+      } else {
+        setLoadError('无法获取历史记录，请检查本地后端服务是否正常运行');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || '网络连接失败，无法读取历史记录');
     } finally {
       setLoading(false);
     }
@@ -121,6 +126,24 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <div className="py-12 flex flex-col items-center justify-center text-slate-400">
               <Loader2 className="w-6 h-6 animate-spin mb-2" />
               <p className="text-xs">加载历史记录中...</p>
+            </div>
+          ) : loadError ? (
+            <div className="py-10 px-4 flex flex-col items-center justify-center text-center space-y-3">
+              <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-slate-800">历史记录加载失败</p>
+                <p className="text-xs text-rose-600">{loadError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={loadList}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>重新加载</span>
+              </button>
             </div>
           ) : displayedSessions.length === 0 ? (
             <div className="py-12 text-center text-slate-400 text-sm">

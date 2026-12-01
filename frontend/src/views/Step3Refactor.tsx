@@ -22,7 +22,9 @@ import {
 import { ResumeBlock, ProviderConfig } from '../types';
 import { DiffViewer } from '../components/DiffViewer';
 import { refineBlock, RefineChatMessage, isConfigValid } from '../lib/api';
+import { desensitizeResume } from '../lib/desensitize';
 import { MergeBlocksModal } from '../components/MergeBlocksModal';
+import { StructuredBlockEditor } from '../components/StructuredBlockEditor';
 
 interface RefineChatItem {
   id: string;
@@ -45,6 +47,7 @@ interface Step3RefactorProps {
   activeBlockIndex?: number;
   setActiveBlockIndex?: (idx: number) => void;
   onOpenSettings?: () => void;
+  desensitizeEnabled?: boolean;
 }
 
 const QUICK_REFINE_PROMPTS: Array<{ label: string; instruction: string }> = [
@@ -84,6 +87,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
   activeBlockIndex: externalIndex,
   setActiveBlockIndex: setExternalIndex,
   onOpenSettings,
+  desensitizeEnabled = false,
 }) => {
   const [internalIndex, setInternalIndex] = useState<number>(0);
   const currentIndex = externalIndex !== undefined ? externalIndex : internalIndex;
@@ -392,12 +396,20 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
     setRefiningLoading(true);
 
     try {
+      const isProfileHeader =
+        currentIndex === 0 &&
+        block.type === 'summary' &&
+        /^(?:基本信息|基本信息与个人优势|个人基本信息|基本情况)$/.test(block.title.trim());
+      const payloadText = desensitizeEnabled
+        ? desensitizeResume(currentText, { includeHeaderName: isProfileHeader })
+        : currentText;
+
       const res = await refineBlock(
         sessionId,
         block.id,
         block.type,
         block.title,
-        currentText,
+        payloadText,
         finalInstruction,
         providerConfig,
         apiHistory
@@ -871,12 +883,11 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
               </div>
 
               {isRefining && !showDiffInEdit ? (
-                <textarea
+                <StructuredBlockEditor
+                  block={activeBlock}
                   value={activeEffectiveText}
-                  onChange={e => handleManualTextChange(e.target.value)}
-                  rows={5}
-                  placeholder="在这里直接手动修改本段内容，左侧的改动会立即同步到右侧 A4 简历画布..."
-                  className="w-full text-xs sm:text-[13px] p-2.5 rounded-lg border border-slate-200 bg-slate-50/30 focus:bg-white focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 leading-relaxed resize-y font-sans text-slate-800"
+                  onChange={handleManualTextChange}
+                  compact={true}
                 />
               ) : (
                 <div className="text-xs sm:text-sm leading-relaxed">
@@ -1057,6 +1068,7 @@ export const Step3Refactor: React.FC<Step3RefactorProps> = ({
         selectedBlocks={blocks.filter(b => selectedBlockIds.includes(b.id))}
         targetTitle={targetTitle}
         providerConfig={providerConfig}
+        desensitizeEnabled={desensitizeEnabled}
         onConfirmMerge={handleConfirmMerge}
       />
     </div>

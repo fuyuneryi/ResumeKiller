@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Merge, Sparkles, Layers, Loader2, Check, FileText } from 'lucide-react';
 import { ResumeBlock, BlockType, ProviderConfig } from '../types';
 import { mergeResumeBlocks } from '../lib/api';
+import { parseBlockContent } from '../lib/resumeTemplates';
+import { desensitizeResumeBlocks } from '../lib/desensitize';
 
 interface MergeBlocksModalProps {
   isOpen: boolean;
@@ -9,6 +11,7 @@ interface MergeBlocksModalProps {
   selectedBlocks: ResumeBlock[];
   targetTitle?: string;
   providerConfig: ProviderConfig;
+  desensitizeEnabled?: boolean;
   onConfirmMerge: (mergedBlock: ResumeBlock, sourceBlockIds: string[]) => void;
 }
 
@@ -21,39 +24,55 @@ const BLOCK_TYPE_LABELS: Record<BlockType, string> = {
   other: '其他模块',
 };
 
+function computeDefaultTitle(blocks: ResumeBlock[]): string {
+  if (blocks.length === 0) return '综合模块';
+  const first = blocks[0];
+  if (blocks.every(b => b.type === first.type)) {
+    const baseLabel = BLOCK_TYPE_LABELS[first.type] || first.title;
+    return `${baseLabel}（综合）`;
+  }
+  return blocks.map(b => b.title.replace(/^[^：:]+[：:]/, '')).slice(0, 2).join(' · ');
+}
+
 export const MergeBlocksModal: React.FC<MergeBlocksModalProps> = ({
   isOpen,
   onClose,
   selectedBlocks,
   targetTitle = '',
   providerConfig,
+  desensitizeEnabled = false,
   onConfirmMerge,
 }) => {
-  const [mergedTitle, setMergedTitle] = useState<string>(() => {
-    if (selectedBlocks.length === 0) return '综合模块 (合并)';
-    const first = selectedBlocks[0];
-    return selectedBlocks.every(b => b.type === first.type)
-      ? `${first.title} (综合迭代)`
-      : `${selectedBlocks.map(b => b.title).slice(0, 2).join(' + ')} (合并)`;
-  });
-
-  const [mergedType, setMergedType] = useState<BlockType>(() => {
-    return selectedBlocks[0]?.type || 'project';
-  });
+  const [mergedTitle, setMergedTitle] = useState<string>(() => computeDefaultTitle(selectedBlocks));
+  const [mergedType, setMergedType] = useState<BlockType>(() => selectedBlocks[0]?.type || 'project');
 
   const [instructions, setInstructions] = useState<string>('');
   const [merging, setMerging] = useState(false);
   const [mergedResult, setMergedResult] = useState<ResumeBlock | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // 每次弹窗打开或选中模块变化时，动态同步默认模块类型、标题与临时状态
+  useEffect(() => {
+    if (isOpen && selectedBlocks.length > 0) {
+      setMergedType(selectedBlocks[0].type || 'project');
+      setMergedTitle(computeDefaultTitle(selectedBlocks));
+      setInstructions('');
+      setMergedResult(null);
+      setErrorMessage(null);
+    }
+  }, [isOpen, selectedBlocks]);
+
   if (!isOpen) return null;
 
-  // 1. AI 智能融合提炼
+  // 1. AI 智能融合提炼（遵循全局隐私脱敏开关）
   const handleAiMerge = async () => {
     setMerging(true);
     setErrorMessage(null);
     try {
-      const res = await mergeResumeBlocks(selectedBlocks, {
+      const payloadBlocks = desensitizeEnabled
+        ? desensitizeResumeBlocks(selectedBlocks)
+        : selectedBlocks;
+      const res = await mergeResumeBlocks(payloadBlocks, {
         targetTitle,
         instructions: instructions.trim(),
         mergedTitle: mergedTitle.trim(),
@@ -73,23 +92,82 @@ export const MergeBlocksModal: React.FC<MergeBlocksModalProps> = ({
     }
   };
 
-  // 2. 直接快速拼接（不调用 AI）
+  // 2. 结构化直接快速拼接（智能解析每个源块，绝不残留 | 等原始格式符）
   const handleDirectConcat = () => {
     const combinedOriginal = selectedBlocks
-      .map(b => `【${b.title}】\n${b.original_text || b.refactored_text}`)
-      .join('\n\n---\n\n');
-
-    const combinedRefactored = selectedBlocks
-      .map(b => `### ${b.title}\n${b.refactored_text || b.original_text}`)
+      .map(b => `${b.title}\n${b.original_text || b.refactored_text}`)
       .join('\n\n');
+
+    const lines: string[] = [];
+
+    if (mergedType === 'skills') {
+      selectedBlocks.forEach(b => {
+        const parsed = parseBlockContent({ ...b, type: 'skills' }, false);
+        (parsed.skillItems || []).forEach(item => {
+          if (item.label) lines.push(`【${item.label}】${item.text}`);
+          else if (item.text) lines.push(item.text);
+        });
+      });
+    } else if (mergedType === 'work' || mergedType === 'project') {
+      const parsedList = selectedBlocks.map(b => ({
+        block: b,
+        parsed: parseBlockContent(b, false),
+      }));
+
+      // 合并顶部头信息（主名称、角色、时间跨度）
+      const primaries = parsedList.map(x => x.parsed.headerMeta?.primary).filter(Boolean) as string[];
+      const secondaries = parsedList.map(x => x.parsed.headerMeta?.secondary).filter(Boolean) as string[];
+      const dates = parsedList.map(x => x.parsed.headerMeta?.date).filter(Boolean) as string[];
+
+      const mergedPrimary = Array.from(new Set(primaries)).join(' / ');
+      const mergedSecondary = Array.from(new Set(secondaries)).join(' · ');
+      const mergedDate = dates.length > 0 ? dates[0] : '';
+      const headParts = [mergedPrimary, mergedSecondary, mergedDate].filter(Boolean);
+      if (headParts.length > 0) {
+        lines.push(headParts.join(' | '));
+      }
+
+      // 合并去重技术栈
+      if (mergedType === 'project') {
+        const allTechs = Array.from(
+          new Set(parsedList.flatMap(x => x.parsed.techStack || []))
+        );
+        if (allTechs.length > 0) {
+          lines.push(`技术栈：${allTechs.join(', ')}`);
+        }
+      }
+
+      // 归拢要点（无 | 残留，若子项自带不同公司/项目名且原要点无标签，自动补清晰短标签）
+      parsedList.forEach(({ parsed }, sIdx) => {
+        const subName = parsed.headerMeta?.primary || '';
+        const shouldPrefix = sIdx > 0 && subName && primaries.length > 1;
+        parsed.bulletItems.forEach((bItem, bIdx) => {
+          const cleanText = bItem.text.trim();
+          if (!cleanText) return;
+          const tag = bItem.prefixTag || (shouldPrefix && bIdx === 0 ? subName : '');
+          lines.push(tag ? `- 【${tag}】${cleanText}` : `- ${cleanText}`);
+        });
+      });
+    } else {
+      selectedBlocks.forEach(b => {
+        const parsed = parseBlockContent(b, false);
+        parsed.bulletItems.forEach(bItem => {
+          const cleanText = bItem.text.trim();
+          if (!cleanText) return;
+          lines.push(bItem.prefixTag ? `- 【${bItem.prefixTag}】${cleanText}` : `- ${cleanText}`);
+        });
+      });
+    }
+
+    const combinedRefactored = lines.join('\n').trim() || combinedOriginal;
 
     const concatBlock: ResumeBlock = {
       id: `merged_${Date.now()}`,
       type: mergedType,
-      title: mergedTitle.trim() || '合并经历',
+      title: mergedTitle.trim() || computeDefaultTitle(selectedBlocks),
       original_text: combinedOriginal,
       refactored_text: combinedRefactored,
-      change_rationale: `直接合并拼接了 ${selectedBlocks.length} 个模块：${selectedBlocks.map(b => b.title).join('、')}`,
+      change_rationale: `已结构化合并 ${selectedBlocks.length} 个模块：${selectedBlocks.map(b => b.title).join('、')}`,
       status: 'modified',
     };
 

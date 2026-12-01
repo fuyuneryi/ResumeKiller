@@ -29,8 +29,10 @@ import { BlockType, ProviderConfig, ResumeBlock } from '../types';
 import { parseResumeFile, refineBlock, RefineChatMessage, isConfigValid } from '../lib/api';
 import { desensitizeResume } from '../lib/desensitize';
 import { createDefaultBlankBlocks, parseRawResumeToBlocks } from '../lib/resumeParser';
-import { ResumeFormModal } from '../components/ResumeFormModal';
+import { ResumeTemplateId } from '../lib/resumeTemplates';
+import { ResumeFormModal, FormResumePayload } from '../components/ResumeFormModal';
 import { MergeBlocksModal } from '../components/MergeBlocksModal';
+import { StructuredBlockEditor } from '../components/StructuredBlockEditor';
 
 interface RefineChatItem {
   id: string;
@@ -56,6 +58,10 @@ interface DirectResumeEditorProps {
   hasMatchResume: boolean;
   onImportFromMatch: () => void;
   onResetEditor: () => void;
+  templateId?: ResumeTemplateId;
+  onTemplateChange?: (id: ResumeTemplateId) => void;
+  desensitizeEnabled?: boolean;
+  onToggleDesensitize?: (enabled: boolean) => void;
 }
 
 const ADD_BLOCK_OPTIONS: Array<{ type: BlockType; label: string; defaultTitle: string; template: string }> = [
@@ -63,37 +69,37 @@ const ADD_BLOCK_OPTIONS: Array<{ type: BlockType; label: string; defaultTitle: s
     type: 'summary',
     label: '个人优势',
     defaultTitle: '个人优势',
-    template: '- 从业经验：X 年相关领域经验...\n- 核心专长：擅长...',
+    template: '',
   },
   {
     type: 'skills',
     label: '核心技能',
     defaultTitle: '核心技能',
-    template: '【核心技能】掌握技能 1、技能 2\n【工具与协作】常用工具与流程规范',
+    template: '',
   },
   {
     type: 'work',
     label: '工作经历',
     defaultTitle: '工作经历',
-    template: '公司名称 | 担任职位 | 2023.01 - 至今\n- 【核心职责】描述主导或负责的工作...\n- 【业务产出】补充可量化的结果收益...',
+    template: '',
   },
   {
     type: 'project',
     label: '项目经历',
     defaultTitle: '项目经历',
-    template: '项目名称 | 担任角色 | 2023.06 - 2024.06\n技术栈：可选填技术或工具\n- 【背景与职责】简述业务场景与核心动作...\n- 【产出成果】量化指标与结果提升...',
+    template: '',
   },
   {
     type: 'education',
     label: '教育背景',
     defaultTitle: '教育背景',
-    template: '学校名称 | 所学专业 | 本科 | 2019.09 - 2023.06\n- 主修课程与校内荣誉：...',
+    template: '',
   },
   {
     type: 'other',
     label: '自定义模块',
     defaultTitle: '自定义标题',
-    template: '- 描述补充亮点信息...',
+    template: '',
   },
 ];
 
@@ -120,20 +126,6 @@ const GENERAL_POLISH_PROMPTS: Array<{ label: string; instruction: string }> = [
   },
 ];
 
-function getFormatHint(type: BlockType): string {
-  switch (type) {
-    case 'work':
-    case 'project':
-      return '排版提示：首行写「名称 | 职位或角色 | 起止时间」，次行可选「技术栈：xxx」，职责要点用 "- " 开头分行。';
-    case 'skills':
-      return '排版提示：推荐每行写「【分类名】具体技能或工具清单」，右侧预览会自动对齐加粗。';
-    case 'education':
-      return '排版提示：首行写「学校名称 | 专业 | 学历 | 就读时间」，次行用 "- " 列出荣誉或主修课程。';
-    default:
-      return '排版提示：每条亮点建议以 "- " 开头单独换行，右侧实时按所选模板渲染。';
-  }
-}
-
 export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
   sessionId,
   targetTitle,
@@ -151,10 +143,19 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
   hasMatchResume,
   onImportFromMatch,
   onResetEditor,
+  templateId = 'geek-markdown',
+  onTemplateChange,
+  desensitizeEnabled: externalDesensitize,
+  onToggleDesensitize,
 }) => {
   // 起步导入状态
   const [pasteText, setPasteText] = useState<string>('');
-  const [desensitizeEnabled, setDesensitizeEnabled] = useState<boolean>(true);
+  const [internalDesensitize, setInternalDesensitize] = useState<boolean>(true);
+  const desensitizeEnabled = externalDesensitize ?? internalDesensitize;
+  const setDesensitizeEnabled = (enabled: boolean) => {
+    setInternalDesensitize(enabled);
+    onToggleDesensitize?.(enabled);
+  };
   const [uploading, setUploading] = useState<boolean>(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isFormModalOpen, setIsFormModalOpen] = useState<boolean>(false);
@@ -174,6 +175,7 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
   const [chatsByBlock, setChatsByBlock] = useState<Record<string, RefineChatItem[]>>({});
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const moduleTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const navPillRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   // 模块多选合并与迭代管理
   const [isMergeMode, setIsMergeMode] = useState<boolean>(false);
@@ -186,6 +188,14 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     }
   }, [blocks.length, activeBlockIndex, setActiveBlockIndex]);
 
+  // 当前激活模块变化（新增/切换/历史载入）时，自动将对应导航胶囊平滑滚动到可视区内
+  useEffect(() => {
+    const pill = navPillRefs.current[activeBlockIndex];
+    if (pill) {
+      pill.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }, [activeBlockIndex, blocks.length]);
+
   const triggerToast = (msg: string) => {
     setActionToast(msg);
     setTimeout(() => {
@@ -193,10 +203,9 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     }, 2400);
   };
 
-  // 将原始文本解析并进入双栏编辑
+  // 将原始文本解析并进入双栏编辑（底层始终保留真实原稿，右侧预览与导出随脱敏开关实时切换）
   const applyRawTextToEditor = (rawText: string) => {
-    const finalRaw = desensitizeEnabled ? desensitizeResume(rawText) : rawText;
-    const { detectedTitle, blocks: parsedBlocks } = parseRawResumeToBlocks(finalRaw);
+    const { detectedTitle, blocks: parsedBlocks } = parseRawResumeToBlocks(rawText);
     if (parsedBlocks.length === 0) {
       alert('未能从内容中解析出有效段落，请检查文本后重试');
       return;
@@ -252,8 +261,18 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     applyRawTextToEditor(pasteText);
   };
 
-  // 4. 表单向导生成后直接进编辑
-  const handleFormApply = (generatedText: string) => {
+  // 4. 表单向导生成后直接带着所选风格与真实结构块进入编辑（支持实时无损切换脱敏）
+  const handleFormApply = (generatedText: string, payload?: FormResumePayload) => {
+    if (payload && payload.blocks.length > 0) {
+      onTemplateChange?.(payload.templateId);
+      setTargetTitle(payload.targetTitle || '个人求职简历');
+      setBlocks(payload.blocks);
+      setActiveBlockIndex(0);
+      setUploadError(null);
+      onMarkUnsaved();
+      triggerToast(`✓ 已按所选风格生成 ${payload.blocks.length} 个结构化模块`);
+      return;
+    }
     applyRawTextToEditor(generatedText);
   };
 
@@ -434,12 +453,20 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
     setAiLoading(true);
 
     try {
+      const isProfileHeader =
+        activeBlockIndex === 0 &&
+        block.type === 'summary' &&
+        /^(?:基本信息|基本信息与个人优势|个人基本信息|基本情况)$/.test(block.title.trim());
+      const payloadText = desensitizeEnabled
+        ? desensitizeResume(currentText, { includeHeaderName: isProfileHeader })
+        : currentText;
+
       const res = await refineBlock(
         sessionId || 'direct_editor',
         block.id,
         block.type,
         block.title,
-        currentText,
+        payloadText,
         finalInstruction,
         providerConfig,
         apiHistory
@@ -532,7 +559,7 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
             <h2 className="text-sm font-bold text-slate-900">导入或新建简历</h2>
             <label className="flex items-center gap-1.5 text-[11px] text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer">
               <Shield className={`w-3.5 h-3.5 ${desensitizeEnabled ? 'text-indigo-600' : 'text-slate-400'}`} />
-              <span>导入时自动隐私脱敏</span>
+              <span>实时隐私脱敏</span>
               <input
                 type="checkbox"
                 checked={desensitizeEnabled}
@@ -656,6 +683,10 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
           isOpen={isFormModalOpen}
           onClose={() => setIsFormModalOpen(false)}
           onApplyResumeText={handleFormApply}
+          templateId={templateId}
+          onTemplateChange={onTemplateChange}
+          desensitizeEnabled={desensitizeEnabled}
+          onToggleDesensitize={setDesensitizeEnabled}
         />
       </div>
     );
@@ -757,14 +788,18 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
       )}
 
       {/* 2. 分模块导航条 + 合并/新增模块入口 */}
-      <div className="flex items-start gap-1.5 shrink-0 relative">
-        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1.5">
+      <div className="flex items-start gap-2 shrink-0 relative">
+        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1.5 pr-2 border-r border-slate-100">
           {blocks.map((b, idx) => {
             const isCurrent = idx === activeBlockIndex;
             const isSelected = selectedBlockIds.includes(b.id);
+            const indexLabel = String(idx + 1).padStart(2, '0');
             return (
               <button
                 key={b.id}
+                ref={el => {
+                  navPillRefs.current[idx] = el;
+                }}
                 type="button"
                 onClick={() => {
                   if (isMergeMode) {
@@ -795,7 +830,7 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
                       isCurrent ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
                     }`}
                   >
-                    0{idx + 1}
+                    {indexLabel}
                   </span>
                 )}
                 <span>{b.title}</span>
@@ -895,7 +930,7 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
           <div className="px-3.5 py-2.5 bg-slate-50/80 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-indigo-600 text-white rounded-md shrink-0">
-                0{activeBlockIndex + 1} / 0{blocks.length}
+                {String(activeBlockIndex + 1).padStart(2, '0')} / {String(blocks.length).padStart(2, '0')}
               </span>
               <input
                 ref={moduleTitleInputRef}
@@ -937,19 +972,15 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
             </div>
           </div>
 
-          {/* 正文编辑 + 可选 AI 润色折叠面板 */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 flex flex-col">
-            <textarea
-              value={activeBlock.refactored_text}
-              onChange={e => handleUpdateContent(e.target.value)}
-              rows={isAiOpen ? 7 : 12}
-              placeholder="在此自由修改本段简历内容，右侧 A4 画布实时同步预览排版效果..."
-              className="w-full flex-1 min-h-[160px] text-xs sm:text-[13px] p-3 rounded-xl border border-slate-200 bg-slate-50/30 focus:bg-white focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 leading-relaxed resize-y font-sans text-slate-800"
-            />
-
-            <p className="text-[11px] text-slate-400 px-0.5 shrink-0">
-              {getFormatHint(activeBlock.type)}
-            </p>
+          {/* 零语法结构化正文编辑 + 可选 AI 润色折叠面板 */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 flex flex-col">
+            <div className="flex-1">
+              <StructuredBlockEditor
+                block={activeBlock}
+                value={activeBlock.refactored_text}
+                onChange={handleUpdateContent}
+              />
+            </div>
 
             {/* 可选：✨ AI 对话润色折叠面板 */}
             <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 overflow-hidden shrink-0">
@@ -1106,6 +1137,7 @@ export const DirectResumeEditor: React.FC<DirectResumeEditorProps> = ({
         selectedBlocks={blocks.filter(b => selectedBlockIds.includes(b.id))}
         targetTitle={targetTitle}
         providerConfig={providerConfig}
+        desensitizeEnabled={desensitizeEnabled}
         onConfirmMerge={handleConfirmMerge}
       />
     </div>

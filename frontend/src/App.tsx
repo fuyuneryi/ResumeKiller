@@ -4,6 +4,7 @@ import { Header } from './components/Header';
 import { SettingsModal } from './components/SettingsModal';
 import { HistoryModal } from './components/HistoryModal';
 import { ExportModal } from './components/ExportModal';
+import { clearFormDraftCache } from './components/ResumeFormModal';
 import { Step1Input } from './views/Step1Input';
 import { Step2Diagnosis } from './views/Step2Diagnosis';
 import { Step3Refactor } from './views/Step3Refactor';
@@ -12,7 +13,26 @@ import { ResumePreviewCard } from './components/ResumePreviewCard';
 import { ProviderConfig, DiagnosisResult, ResumeBlock, ResumeSession } from './types';
 import { getStoredConfig, saveStoredConfig, getStoredConfigAsync } from './lib/storage';
 import { parseRawResumeToBlocks } from './lib/resumeParser';
+import { desensitizeResume } from './lib/desensitize';
+import { ResumeTemplateId } from './lib/resumeTemplates';
 import { analyzeResume, refactorResume, saveSessionFinalized, upsertSession, isConfigValid } from './lib/api';
+
+const TEMPLATE_STORAGE_KEY = 'resume_killer_template_id';
+
+function getStoredTemplateId(): ResumeTemplateId {
+  try {
+    const saved = localStorage.getItem(TEMPLATE_STORAGE_KEY);
+    if (
+      saved === 'geek-markdown' ||
+      saved === 'jakes-latex' ||
+      saved === 'awesome-modern' ||
+      saved === 'executive-minimal'
+    ) {
+      return saved;
+    }
+  } catch {}
+  return 'geek-markdown';
+}
 
 function reorderBlocks(list: ResumeBlock[], fromIndex: number, toIndex: number): ResumeBlock[] {
   if (
@@ -33,9 +53,19 @@ function reorderBlocks(list: ResumeBlock[], fromIndex: number, toIndex: number):
 export function App() {
   // 全局配置与状态
   const [providerConfig, setProviderConfig] = useState<ProviderConfig>(getStoredConfig());
+  const [selectedTemplateId, setSelectedTemplateId] = useState<ResumeTemplateId>(getStoredTemplateId);
+  // 全局实时隐私脱敏开关（非破坏性：底层永远保留真实原文，任何页面可随时实时切换）
+  const [desensitizeEnabled, setDesensitizeEnabled] = useState<boolean>(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
+
+  const handleChangeTemplateId = (id: ResumeTemplateId) => {
+    setSelectedTemplateId(id);
+    try {
+      localStorage.setItem(TEMPLATE_STORAGE_KEY, id);
+    } catch {}
+  };
 
   // 一级模式切换：岗位匹配 (match) vs 独立简历修改 (editor)
   const [appMode, setAppMode] = useState<'match' | 'editor'>('match');
@@ -67,9 +97,17 @@ export function App() {
   // 移动端分屏切换 (协同/编辑双栏视图时)
   const [mobileTab, setMobileTab] = useState<'workflow' | 'preview'>('workflow');
 
-  // Loading 状态
+  // Loading 状态与全局非阻塞轻提示 Toast
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
   const [loadingRefactor, setLoadingRefactor] = useState(false);
+  const [globalToast, setGlobalToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const showGlobalToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setGlobalToast({ type, message });
+    setTimeout(() => {
+      setGlobalToast(prev => (prev?.message === message ? null : prev));
+    }, 3600);
+  };
 
   // 初始化高强度解密并判定是否需要弹窗
   useEffect(() => {
@@ -106,19 +144,19 @@ export function App() {
         setIsSaved(true);
         setVersionName(finalName);
         confetti({ particleCount: 60, spread: 50, origin: { y: 0.6 } });
-        alert(`🌟 已成功单独保存为正式定稿：「${finalName}」！\n您可以在右上角「历史记录 - 🌟 已保存定稿」中随时查看与导出。`);
+        showGlobalToast(`已保存正式定稿「${finalName}」，可在右上角「历史记录」随时查看与导出`, 'success');
       } else {
-        alert(res.message || '保存失败');
+        showGlobalToast(res.message || '保存失败', 'error');
       }
     } catch (err: any) {
-      alert(err.message || '网络请求错误');
+      showGlobalToast(err.message || '网络请求错误', 'error');
     }
   };
 
   // 保存定稿（模式二：独立简历修改）
   const handleSaveEditorFinalized = async (customName?: string) => {
     if (editorBlocks.length === 0) {
-      alert('暂无有效简历模块，无法保存');
+      showGlobalToast('暂无有效简历模块，无法保存', 'error');
       return;
     }
 
@@ -131,7 +169,7 @@ export function App() {
     const finalTitle = editorTitle.trim() || '个人简历';
     const finalName = customName?.trim() || editorVersionName || `${finalTitle}_定稿`;
     const combinedRaw = editorBlocks
-      .map(b => `### ${b.title}\n${b.refactored_text || b.original_text}`)
+      .map(b => `${b.title}\n${b.refactored_text || b.original_text}`)
       .join('\n\n');
 
     try {
@@ -144,7 +182,7 @@ export function App() {
         blocks_json: JSON.stringify(editorBlocks),
       });
       if (!upsertRes.success) {
-        alert(upsertRes.message || '保存会话失败');
+        showGlobalToast(upsertRes.message || '保存会话失败', 'error');
         return;
       }
 
@@ -155,12 +193,12 @@ export function App() {
         setEditorIsSaved(true);
         setEditorVersionName(finalName);
         confetti({ particleCount: 60, spread: 50, origin: { y: 0.6 } });
-        alert(`🌟 已成功保存为正式定稿：「${finalName}」！\n您可以在右上角「历史记录 - 🌟 已保存定稿」中随时打开修改与导出。`);
+        showGlobalToast(`已保存正式定稿「${finalName}」，可在右上角「历史记录」随时查看与导出`, 'success');
       } else {
-        alert(saveRes.message || '标记定稿失败');
+        showGlobalToast(saveRes.message || '标记定稿失败', 'error');
       }
     } catch (err: any) {
-      alert(err.message || '网络请求错误');
+      showGlobalToast(err.message || '网络请求错误', 'error');
     }
   };
 
@@ -185,6 +223,47 @@ export function App() {
     setEditorBlocks(prev => reorderBlocks(prev, fromIndex, toIndex));
     setEditorActiveIndex(toIndex);
     setEditorIsSaved(false);
+  };
+
+  // 从「岗位匹配」Step 1 或基础表单向导直接并入「简历修改」步骤
+  const handleProceedToDirectEditor = (options?: {
+    blocks?: ResumeBlock[];
+    targetTitle?: string;
+    rawText?: string;
+    templateId?: ResumeTemplateId;
+  }) => {
+    if (options?.templateId) {
+      handleChangeTemplateId(options.templateId);
+    }
+
+    if (options?.blocks && options.blocks.length > 0) {
+      setEditorSessionId('');
+      setEditorVersionName('');
+      setEditorBlocks(options.blocks);
+      setEditorTitle(options.targetTitle || targetTitle || '个人求职简历');
+      setEditorActiveIndex(0);
+      setEditorIsSaved(false);
+      setAppMode('editor');
+      return;
+    }
+
+    const sourceText = (options?.rawText ?? resumeText).trim();
+    if (!sourceText) {
+      alert('请先填写或导入简历内容');
+      return;
+    }
+    const { detectedTitle, blocks: parsed } = parseRawResumeToBlocks(sourceText);
+    if (parsed.length === 0) {
+      alert('未能从内容中解析出有效段落，请检查简历文本后重试');
+      return;
+    }
+    setEditorSessionId('');
+    setEditorVersionName('');
+    setEditorBlocks(parsed);
+    setEditorTitle(options?.targetTitle || detectedTitle || targetTitle || '个人求职简历');
+    setEditorActiveIndex(0);
+    setEditorIsSaved(false);
+    setAppMode('editor');
   };
 
   // 从「岗位匹配」导入当前简历到独立修改模式
@@ -229,7 +308,8 @@ export function App() {
     setIsSaved(false);
     setVersionName('');
     try {
-      const res = await analyzeResume(jdText, resumeText, providerConfig);
+      const payloadResume = desensitizeEnabled ? desensitizeResume(resumeText) : resumeText;
+      const res = await analyzeResume(jdText, payloadResume, providerConfig);
       if (res.success && res.match_score !== undefined) {
         setSessionId(res.session_id || '');
         setTargetTitle(res.target_title || '目标岗位');
@@ -278,7 +358,8 @@ export function App() {
     setIsSaved(false);
     setVersionName('');
     try {
-      const res = await refactorResume(sessionId, jdText, resumeText, providerConfig);
+      const payloadResume = desensitizeEnabled ? desensitizeResume(resumeText) : resumeText;
+      const res = await refactorResume(sessionId, jdText, payloadResume, providerConfig);
       if (res.success && res.blocks && res.blocks.length > 0) {
         setBlocks(res.blocks);
         setActiveBlockIndex(0);
@@ -306,6 +387,7 @@ export function App() {
 
   // 载入历史记录（智能识别岗位匹配会话 vs 独立简历修改会话）
   const handleSelectHistorySession = (session: ResumeSession) => {
+    clearFormDraftCache();
     const isDirectEditorSession = (!session.jd_content || !session.jd_content.trim()) && Boolean(session.blocks_json);
 
     if (isDirectEditorSession && session.blocks_json) {
@@ -368,6 +450,8 @@ export function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenHistory={() => setIsHistoryOpen(true)}
         hasKeyConfigured={hasKeyConfigured}
+        desensitizeEnabled={desensitizeEnabled}
+        onToggleDesensitize={setDesensitizeEnabled}
       />
 
       {/* ==================== 模式一：岗位匹配流程 ==================== */}
@@ -382,9 +466,14 @@ export function App() {
                 resumeText={resumeText}
                 setResumeText={setResumeText}
                 onStartDiagnosis={handleStartDiagnosis}
+                onProceedToDirectEditor={handleProceedToDirectEditor}
                 loading={loadingDiagnosis}
                 providerConfig={providerConfig}
                 onOpenSettings={() => setIsSettingsOpen(true)}
+                templateId={selectedTemplateId}
+                onTemplateChange={handleChangeTemplateId}
+                desensitizeEnabled={desensitizeEnabled}
+                onToggleDesensitize={setDesensitizeEnabled}
               />
             </main>
           )}
@@ -445,6 +534,7 @@ export function App() {
                       activeBlockIndex={activeBlockIndex}
                       setActiveBlockIndex={setActiveBlockIndex}
                       onOpenSettings={() => setIsSettingsOpen(true)}
+                      desensitizeEnabled={desensitizeEnabled}
                     />
                   </div>
                 </section>
@@ -462,6 +552,10 @@ export function App() {
                     activeBlockIndex={activeBlockIndex}
                     onSelectBlockIndex={setActiveBlockIndex}
                     onReorderBlocks={handleReorderMatchBlocks}
+                    templateId={selectedTemplateId}
+                    onTemplateChange={handleChangeTemplateId}
+                    desensitizeEnabled={desensitizeEnabled}
+                    onToggleDesensitize={setDesensitizeEnabled}
                   />
                 </section>
               </main>
@@ -516,6 +610,10 @@ export function App() {
                   hasMatchResume={hasMatchResume}
                   onImportFromMatch={handleImportFromMatch}
                   onResetEditor={handleResetEditor}
+                  templateId={selectedTemplateId}
+                  onTemplateChange={handleChangeTemplateId}
+                  desensitizeEnabled={desensitizeEnabled}
+                  onToggleDesensitize={setDesensitizeEnabled}
                 />
               </div>
             </section>
@@ -534,9 +632,34 @@ export function App() {
                 activeBlockIndex={editorActiveIndex}
                 onSelectBlockIndex={setEditorActiveIndex}
                 onReorderBlocks={handleReorderEditorBlocks}
+                templateId={selectedTemplateId}
+                onTemplateChange={handleChangeTemplateId}
+                desensitizeEnabled={desensitizeEnabled}
+                onToggleDesensitize={setDesensitizeEnabled}
               />
             </section>
           </main>
+        </div>
+      )}
+
+      {/* 全局非阻塞轻提示 Toast */}
+      {globalToast && (
+        <div
+          className={`no-print fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2.5 animate-in fade-in ${
+            globalToast.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
+          }`}
+        >
+          <span>{globalToast.type === 'success' ? '🌟' : '⚠️'}</span>
+          <span>{globalToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setGlobalToast(null)}
+            className="text-white/80 hover:text-white text-[11px] ml-1 cursor-pointer"
+          >
+            关闭
+          </button>
         </div>
       )}
 

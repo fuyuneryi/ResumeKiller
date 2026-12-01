@@ -6,7 +6,7 @@ const LEGACY_STORAGE_KEY = 'resume_killer_provider_config';
 const DEFAULT_CONFIG: ProviderConfig = {
   provider: 'deepseek',
   apiKey: '',
-  baseUrl: 'https://api.deepseek.com',
+  baseUrl: 'https://api.deepseek.com/v1',
   modelName: 'deepseek-chat',
 };
 

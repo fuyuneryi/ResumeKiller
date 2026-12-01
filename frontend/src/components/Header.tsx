@@ -1,5 +1,5 @@
 import React from 'react';
-import { Target, Settings, History, FileEdit, Compass } from 'lucide-react';
+import { Target, Settings, History, FileEdit, Compass, Shield, ShieldOff } from 'lucide-react';
 
 interface HeaderProps {
   appMode: 'match' | 'editor';
@@ -10,6 +10,8 @@ interface HeaderProps {
   onOpenSettings: () => void;
   onOpenHistory: () => void;
   hasKeyConfigured: boolean;
+  desensitizeEnabled: boolean;
+  onToggleDesensitize: (enabled: boolean) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -21,6 +23,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   onOpenHistory,
   hasKeyConfigured,
+  desensitizeEnabled,
+  onToggleDesensitize,
 }) => {
   const steps = [
     { num: 1, label: '内容录入' },
@@ -114,6 +118,32 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right utility actions */}
         <div className="flex items-center gap-2 shrink-0">
+          {/* 全局实时隐私脱敏切换开关（任何页面均可一键实时切换） */}
+          <button
+            type="button"
+            data-testid="global-desensitize-toggle"
+            onClick={() => onToggleDesensitize(!desensitizeEnabled)}
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all border shadow-2xs whitespace-nowrap cursor-pointer ${
+              desensitizeEnabled
+                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 border-emerald-200'
+                : 'bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-100 border-slate-200'
+            }`}
+            title={
+              desensitizeEnabled
+                ? '全局隐私脱敏已开启：预览、导出及发送给 AI 时自动遮罩姓名/电话/邮箱/微信/身份证（点击实时还原真实信息）'
+                : '全局隐私脱敏已关闭：当前展示并导出您的真实信息（点击实时开启脱敏保护）'
+            }
+          >
+            {desensitizeEnabled ? (
+              <Shield className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <ShieldOff className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span className="hidden md:inline">
+              {desensitizeEnabled ? '脱敏保护中' : '显示原文'}
+            </span>
+          </button>
+
           <button
             onClick={onOpenHistory}
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200 shadow-2xs whitespace-nowrap cursor-pointer"

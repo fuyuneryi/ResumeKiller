@@ -113,22 +113,117 @@ async function main() {
       assert(jdVal.length > 50, '岗位 JD 应已自动填入');
       assert(resumeVal.length > 50, '简历底稿应已自动填入');
 
-      // 验证脱敏 Checkbox 存在且可切换
+      // 验证脱敏 Checkbox 存在且取消脱敏后预设案例能真实还原手机号（不再残留硬编码 [电话脱敏]）
       const desensitizeCheckbox = page.locator('input[type="checkbox"]');
       await desensitizeCheckbox.click();
-      await page.waitForTimeout(100);
+      await page.waitForTimeout(150);
+      const presetRestored = await resumeTextarea.inputValue();
+      assert(presetRestored.includes('13800138001') && !presetRestored.includes('[电话脱敏]'), '取消脱敏后预设案例应真实还原示例手机号');
       await desensitizeCheckbox.click();
+      await page.waitForTimeout(150);
 
-      // 验证「开始简历修改」按钮变为启用态
-      const startBtn = page.getByRole('button', { name: '开始简历修改' });
+      // 验证「开始岗位匹配分析」按钮变为启用态
+      const startBtn = page.getByRole('button', { name: '开始岗位匹配分析' });
       const isDisabled = await startBtn.isDisabled();
-      assert(!isDisabled, '填入内容后「开始简历修改」按钮应可点击');
+      assert(!isDisabled, '填入内容后「开始岗位匹配分析」按钮应可点击');
+    });
+
+    // 3.1 基础表单向导：真实信息自由输入、脱敏防误伤与取消脱敏可逆还原、零 Markdown 与直达简历修改
+    await runStep('3.1 基础表单向导: 真实年限、学校不误脱敏、取消脱敏还原与直达修改', async () => {
+      await page.click('button:has-text("基础表单向导")');
+      await page.waitForSelector('h3:has-text("简历基础表单向导")');
+
+      // 自由输入真实姓名、目标岗位、真实工作年限、学历、城市、电话、邮箱、学校
+      await page.locator('input[placeholder*="真实姓名"]').fill('李雷');
+      await page.locator('input[placeholder*="测试工程师"]').fill('资深测试工程师');
+      await page.locator('input[placeholder*="2年半"]').fill('3年半');
+      await page.locator('input[placeholder*="全日制本科"]').fill('本科');
+      await page.locator('input[placeholder*="成都"]').fill('成都');
+      await page.locator('input[placeholder="138..."]').fill('13800138000');
+      await page.locator('input[placeholder="name@..."]').fill('lilei@test.com');
+      await page.locator('input[placeholder="学校名称"]').fill('清华大学');
+      await page.locator('input[placeholder="专业名称"]').fill('软件工程');
+      await page.waitForTimeout(200);
+
+      // 在弹窗右侧切换简历模板风格，验证弹窗内脱敏开关实时切换（默认脱敏 -> 切真实 -> 切回脱敏）
+      await page.locator('button:has-text("现代产品风")').first().click();
+      await page.waitForTimeout(200);
+      const modalMaskedTitle = await page.locator('h1:has-text("[姓名脱敏]")').first().isVisible();
+      assert(modalMaskedTitle, '默认开启全局脱敏时，表单右侧实时预览应显示 [姓名脱敏]');
+
+      await page.click('[data-testid="modal-desensitize-toggle"]');
+      await page.waitForTimeout(200);
+      const modalPreviewText = await page.locator('h1:has-text("李雷")').first().textContent();
+      assert(modalPreviewText?.includes('李雷'), '在表单弹窗关闭脱敏后，右侧实时预览应立即还原真实姓名「李雷」');
+
+      await page.click('[data-testid="modal-desensitize-toggle"]');
+      await page.waitForTimeout(200);
+
+      // 1) 先点击「仅填入底稿」验证脱敏精准性与取消脱敏无损还原
+      await page.click('button:has-text("仅填入底稿")');
+      await page.waitForTimeout(400);
+
+      // 默认脱敏开启：验证「李雷」已脱敏为 [姓名脱敏]，但「清华大学」完好保留没有变成 [姓名脱敏]
+      const desensitizedTitleVisible = await page.locator('h1:has-text("[姓名脱敏]")').first().isVisible();
+      assert(desensitizedTitleVisible, '开启脱敏后风格预览抬头应脱敏为 [姓名脱敏]');
+
+      await page.click('button:has-text("纯文本")');
+      await page.waitForTimeout(200);
+      const maskedRawText = await page.locator('textarea').nth(1).inputValue();
+      assert(!/^#{1,6}\s/m.test(maskedRawText), '生成的简历文本不应包含 # / ## / ### 等 Markdown 标题符号');
+      assert(!maskedRawText.includes('*'), '生成的简历文本不应包含残留的 * 符号');
+      assert(maskedRawText.includes('3年半'), '应保留用户输入的真实工作年限「3年半」');
+      assert(maskedRawText.includes('清华大学'), '学校名「清华大学」绝不能被误脱敏');
+      assert(maskedRawText.includes('[电话脱敏]') && !maskedRawText.includes('13800138000'), '开启脱敏时手机号应隐藏');
+
+      // 2) 通过顶部全局开关取消脱敏，验证 Step 1 实时无损还原真实姓名/电话/邮箱
+      await page.click('[data-testid="global-desensitize-toggle"]');
+      await page.waitForTimeout(250);
+      const restoredRawText = await page.locator('textarea').nth(1).inputValue();
+      assert(restoredRawText.includes('李雷'), '取消脱敏后应无损还原真实姓名「李雷」');
+      assert(restoredRawText.includes('13800138000'), '取消脱敏后应无损还原真实手机号');
+      assert(restoredRawText.includes('lilei@test.com'), '取消脱敏后应无损还原真实邮箱');
+      assert(restoredRawText.includes('清华大学'), '取消脱敏后学校名应完整保留');
+
+      // 3) 验证「直接进入简历修改」并在工作台 A4 画布实时来回切换脱敏
+      await page.click('button:has-text("直接进入简历修改")');
+      await page.waitForTimeout(400);
+      const editorCanvasRaw = await page.locator('.resume-a4-page').textContent();
+      assert(editorCanvasRaw?.includes('李雷'), '并入简历修改工作台后右侧 A4 画布应展示真实姓名');
+      assert(editorCanvasRaw?.includes('清华大学'), '并入简历修改工作台后右侧 A4 画布应展示学校「清华大学」');
+
+      // 在工作台 A4 画布工具栏一键实时开启脱敏
+      await page.click('[data-testid="preview-desensitize-toggle"]');
+      await page.waitForTimeout(250);
+      const editorCanvasMasked = await page.locator('.resume-a4-page').textContent();
+      assert(editorCanvasMasked?.includes('[姓名脱敏]') && !editorCanvasMasked?.includes('李雷'), '工作台开启脱敏后 A4 画布应实时隐藏姓名');
+      assert(editorCanvasMasked?.includes('[电话脱敏]') && !editorCanvasMasked?.includes('13800138000'), '工作台开启脱敏后 A4 画布应实时隐藏手机号');
+      assert(editorCanvasMasked?.includes('清华大学'), '工作台开启脱敏后学校「清华大学」仍应完好保留');
+
+      // 再次点击全局顶栏一键关闭脱敏，验证 A4 画布瞬间无损还原
+      await page.click('[data-testid="global-desensitize-toggle"]');
+      await page.waitForTimeout(250);
+      const editorCanvasRestored = await page.locator('.resume-a4-page').textContent();
+      assert(editorCanvasRestored?.includes('李雷') && editorCanvasRestored?.includes('13800138000'), '工作台关闭脱敏后 A4 画布应瞬间无损还原真实信息');
+
+      // 4) 验证工作台左侧为零语法结构化可视化编辑（无 | / # / - 等语法文本框）
+      await page.click('button:has-text("教育背景")');
+      await page.waitForTimeout(250);
+      const schoolField = page.locator('input[placeholder*="浙江工业大学"]');
+      assert.strictEqual(await schoolField.inputValue(), '清华大学', '教育背景应以结构化「学校名称」字段展示，不含竖线语法');
+      await schoolField.fill('浙江大学');
+      await page.waitForTimeout(250);
+      const updatedCanvas = await page.locator('.resume-a4-page').textContent();
+      assert(updatedCanvas?.includes('浙江大学'), '在结构化字段修改学校后，右侧 A4 画布应实时渲染「浙江大学」');
     });
 
     // 4. 模式二：独立「简历修改」工作台与自定义模块
     await runStep('4. 模式二「简历修改」: 空白起步、自定义模块标题与操作', async () => {
-      // 切换到独立修改工作台
-      await page.click('button:has-text("简历修改")');
+      // 清空刚才直达导入的内容以测试从空白起步创建模块
+      page.once('dialog', async (dialog) => {
+        await dialog.accept();
+      });
+      await page.click('button:has-text("重新导入")');
       await page.waitForTimeout(300);
 
       // 点击「标准空白骨架」卡片
@@ -179,9 +274,10 @@ async function main() {
       await page.click('button:has-text("直接快速拼接")');
       await page.waitForTimeout(400);
 
-      // 验证合并后的模块已在右侧画布或模块列表中生效
+      // 验证合并后的模块已在右侧画布生效且不含原始 | 残留
       const canvasMerged = await page.locator('.resume-a4-page').textContent();
       assert(canvasMerged && canvasMerged.length > 50, '右侧画布应正常渲染合并后的模块');
+      assert(!canvasMerged.includes('|'), '合并后的 A4 画布不应残留原始 | 符号');
     });
 
     // 5. 右侧 A4 画布与打印样式纯净性

@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import { getLlmClient, safeExtractJson, validateProviderConfig, formatLlmError } from '../services/llm';
 import { PROMPTS } from '../services/prompts';
 import { sanitizeResumeBlockText } from '../services/outputSanitizer';
+import { cleanExtractedResumeText } from '../services/pdfTextCleaner';
 import { getSessionById, saveSession } from '../db';
 import { DiagnosisResult, ProviderConfig, ResumeBlock } from '../types';
 import { matchDomainKnowledge, buildKnowledgePromptSection } from '../services/knowledgeMatcher';
@@ -36,10 +37,13 @@ router.post('/parse-file', upload.single('file'), async (req: Request, res: Resp
       return res.status(400).json({ success: false, message: '仅支持 .pdf, .docx, .txt 或 .md 文件' });
     }
 
-    const cleanedText = extractedText
-      .replace(/\r\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    const cleanedText =
+      fileName.endsWith('.pdf') || fileName.endsWith('.docx') || fileName.endsWith('.doc')
+        ? cleanExtractedResumeText(extractedText)
+        : extractedText
+            .replace(/\r\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
 
     return res.json({
       success: true,
@@ -386,7 +390,7 @@ router.post('/refactor', async (req: Request, res: Response) => {
       throw new Error(`模型返回了非预期结构，未能识别到重构模块列表。模型响应前 200 字：${rawResponse.slice(0, 200)}`);
     }
 
-    const blocks: ResumeBlock[] = candidateList.map((b, index) => ({
+    const rawBlocks: ResumeBlock[] = candidateList.map((b, index) => ({
       id: b.id || `block_${index + 1}`,
       type: b.type || 'other',
       title: b.title || `模块 ${index + 1}`,
@@ -395,6 +399,64 @@ router.post('/refactor', async (req: Request, res: Response) => {
       change_rationale: sanitizeResumeBlockText(b.change_rationale || '对标目标岗位强化表达'),
       status: 'accepted',
     }));
+
+    // 将同大类的 work / project / education 归拢为清晰大模块（100% 保留每段经历内容，避免把大模块拆碎造成视觉负担）
+    const MAJOR_TITLES: Record<string, string> = {
+      work: '工作经历',
+      project: '项目经历',
+      education: '教育背景',
+    };
+    const ensureEntryHeading = (title: string, text: string): string => {
+      const trimmedText = (text || '').trim();
+      const subtitle = (title || '')
+        .replace(/^[【\[]?(?:工作经历|工作经验|实习经历|项目经历|项目经验|重点项目|核心项目|教育背景|教育经历)\s*\d*[】\]]?\s*[：:·\-—]?\s*/i, '')
+        .trim();
+      if (!subtitle || subtitle.length < 2) return trimmedText;
+      if (!trimmedText) return subtitle;
+      const firstLine = trimmedText.split('\n')[0] || '';
+      const coreKeyword = subtitle.split(/[|｜(（]/)[0].trim();
+      if (coreKeyword && firstLine.includes(coreKeyword)) {
+        return trimmedText;
+      }
+      return `${subtitle}\n${trimmedText}`;
+    };
+
+    const blocks: ResumeBlock[] = [];
+    const majorIndexMap = new Map<string, number>();
+
+    for (const blk of rawBlocks) {
+      let normalizedType = blk.type;
+      if (normalizedType !== 'work' && /^(?:工作经历|工作经验|实习经历|任职经历)/.test(blk.title || '')) {
+        normalizedType = 'work';
+      } else if (normalizedType !== 'education' && /^(?:教育背景|教育经历)/.test(blk.title || '')) {
+        normalizedType = 'education';
+      }
+
+      if (normalizedType === 'work' || normalizedType === 'project' || normalizedType === 'education') {
+        const entryRefactored = ensureEntryHeading(blk.title, blk.refactored_text);
+        const entryOriginal = ensureEntryHeading(blk.title, blk.original_text);
+        const existingIdx = majorIndexMap.get(normalizedType);
+        if (existingIdx !== undefined) {
+          const target = blocks[existingIdx];
+          target.original_text = [target.original_text, entryOriginal].filter(Boolean).join('\n\n');
+          target.refactored_text = [target.refactored_text, entryRefactored].filter(Boolean).join('\n\n');
+          if (blk.change_rationale && !target.change_rationale.includes(blk.change_rationale)) {
+            target.change_rationale = `${target.change_rationale}；${blk.change_rationale}`.slice(0, 140);
+          }
+          continue;
+        }
+        majorIndexMap.set(normalizedType, blocks.length);
+        blocks.push({
+          ...blk,
+          type: normalizedType,
+          title: MAJOR_TITLES[normalizedType] || blk.title,
+          original_text: entryOriginal,
+          refactored_text: entryRefactored,
+        });
+      } else {
+        blocks.push(blk);
+      }
+    }
 
     if (existingSession) {
       existingSession.blocks_json = JSON.stringify(blocks);

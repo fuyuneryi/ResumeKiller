@@ -19,7 +19,7 @@ export const DEMO_PRESETS: DemoPreset[] = [
 2. 具备深厚的 Prompt 工程技巧，熟悉主流开源/商业模型（DeepSeek、GPT-4o、Claude 3.5、千问等）；
 3. 具备极强的数据敏锐度与逻辑拆解能力，能够建立明确的 AI 效果评测体系（Badcase 分析、Benchmark）；
 4. 拥有良好的跨团队协同与项目推进撕扯能力，有独立操盘过 10 万+ MAU 或企业级付费 AI 产品者优先。`,
-    resume_text: `姓名：张晓波 | 电话：[电话脱敏] | 邮箱：[邮箱脱敏] | 求职意向：AI 产品经理
+    resume_text: `姓名：张晓波 | 电话：13800138001 | 邮箱：zhangxb@example.com | 求职意向：AI 产品经理
 工作年限：4年 | 现居：杭州
 
 【个人优势】
@@ -65,7 +65,7 @@ export const DEMO_PRESETS: DemoPreset[] = [
 3. 精通 Spring Cloud、Netty、Dubbo，深入理解 Redis、Kafka、MySQL 底层存储引擎与事务隔离原理；
 4. 熟练掌握分布式一致性协议（Raft/Paxos），有 Seata、Sentinel、ShardingSphere 深度落地实战调优经验；
 5. 具备良好的架构视野与极强抗压能力，善于在业务复杂度与系统稳定性之间做优雅权衡。`,
-    resume_text: `姓名：李明 | 电话：[电话脱敏] | 邮箱：[邮箱脱敏] | 意向岗位：Java 高级研发/架构
+    resume_text: `姓名：李明 | 电话：13900139002 | 邮箱：liming@example.com | 意向岗位：Java 高级研发/架构
 工作年限：6年 | 现居：北京
 
 【个人优势】
@@ -110,7 +110,7 @@ export const DEMO_PRESETS: DemoPreset[] = [
 2. 3年以上跨境电商或出海品牌社媒/用户运营经验，有从 0 到 1 操盘过 50 万+海外社媒粉丝或单场爆品投放案例；
 3. 熟练掌握 Google Analytics、Mixpanel、AppsFlyer 等数据归因分析工具，具备强数据驱动思维；
 4. 具备高度的自驱力、本土文化同理心与强商务撕扯谈判能力。`,
-    resume_text: `姓名：陈婷 | 电话：[电话脱敏] | 邮箱：[邮箱脱敏] | 意向岗位：海外运营 / 社群运营
+    resume_text: `姓名：陈婷 | 电话：13700137003 | 邮箱：chenting@example.com | 意向岗位：海外运营 / 社群运营
 工作年限：3.5年 | 现居：深圳 | 英语：CET-6 (听说读写流利)
 
 【个人评价】

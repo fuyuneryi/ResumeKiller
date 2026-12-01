@@ -22,7 +22,7 @@ const PROVIDER_OPTIONS: {
   {
     label: 'DeepSeek (首选推荐 · 高性价比)',
     value: 'deepseek',
-    defaultBaseUrl: 'https://api.deepseek.com',
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     commonModels: ['deepseek-chat', 'deepseek-reasoner'],
     hint: '支持 DeepSeek-V3 / R1，性价比极高，中文语义理解顶尖',
@@ -183,6 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setFetchingModels(true);
     setFetchStatus(null);
+    setTestResult(null);
 
     try {
       const res = await fetchAvailableModels(finalConfig);
@@ -238,6 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setTesting(true);
     setTestResult(null);
+    setFetchStatus(null);
     try {
       const res = await pingModel(finalConfig);
       if (res.success) {
@@ -360,7 +362,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }}
               className="w-full text-sm rounded-xl border-slate-200 border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-xs text-slate-800"
             />
-            <p className="text-[11px] text-slate-400 mt-1">例如 OneAPI / NewAPI / 硅基流动：<code>http://llm-api.gs.lan/v1</code></p>
+            <p className="text-[11px] text-slate-400 mt-1">例如中转网关 / 硅基流动 / OneAPI：<code>https://your-gateway.example.com/v1</code></p>
           </div>
 
           {/* Model Name 核心升级：根据 URL 与 Key 动态拉取下拉选择 */}
